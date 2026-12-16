@@ -1,7 +1,7 @@
 import { OB } from "./ob.js";
 import {
   $, esc, S, RK, FUTM, XI, TOP, SPOT_WS,
-  cssv, px, pct, cls, usd, hm, tzOff, tzLbl
+  cssv, px, pct, cls, usd, hm, dmh, tzOff, tzLbl
 } from "./state.js";
 import { spot, fut, mkStream, parseK, spotWS, exInfo } from "./net.js";
 import { riskCheck, riskHTML, trendTag } from "./risk.js";

@@ -8,7 +8,7 @@ import { detail, getDetWS } from "./detail.js";
 import { evalCoin, recompute, render, renderBacktest, renderAbout, liqDirty, clearLiqDirty } from "./scanner.js";
 import { renderTM, runTM, openTM, syncTMMode } from "./tm.js";
 import { renderReportTab, openCR, crGo, crStop, crStopStreams, crDrawChart, crSetMainData, crRefresh, crReopen } from "./report.js";
-import { openDemo, dmStart, dmRenderSheet, dmSheetSym, dmClose, dmCatchUp, dmSync, dmTick, dmFunding, dmCSV, renderDemo, getDmSheet, setDmSheet } from "./demo.js";
+import { openDemo, dmStart, dmRenderSheet, dmSheetSym, dmClose, dmCatchUp, dmSync, dmTick, dmFunding, dmCSV, renderDemo, getDmSheet, setDmSheet, getDmStream } from "./demo.js";
 
 export function setTab(t) {
   S.tab = t;

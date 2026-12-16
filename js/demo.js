@@ -2,7 +2,7 @@ import { OB } from "./ob.js";
 import {
   $, esc, S, RK, DM, dmSave, FUTM, SPOT_WS, XI, FUND,
   baseOf, px, pct, cls, hms, hm, dmh, tzOff, tzLbl, tzDay,
-  fR, money, toast, beep, DEMO_TAG, hooks
+  cssv, fR, money, toast, beep, DEMO_TAG, hooks
 } from "./state.js";
 import { spot, fut, mkStream, parseK, exInfo } from "./net.js";
 import { execRates, levOf, riskCheck } from "./risk.js";
