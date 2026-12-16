@@ -1,12 +1,39 @@
 import { OB } from "./ob.js";
 import {
-  $, esc, S, LS, DAY, TOP, UNIVERSE_N, SECTOR_ORDER, FUTM,
+  $, esc, S, LS, RK, XI, DAY, TOP, UNIVERSE_N, SECTOR_ORDER, FUTM,
   SPOT_REST, FUT_REST, SPOT_WS, FUND,
   tzNow, hms, dmh, tzLbl, pct, cls, usd, px, baseOf, cssv, toast, beep, demoBtn, hooks
 } from "./state.js";
-import { spotWS } from "./net.js";
-import { trendTag } from "./risk.js";
+import { spotWS, pool, loadScanTF } from "./net.js";
+import { riskCheck, againstTrend, trendTag } from "./risk.js";
 import { detail } from "./detail.js";
+
+function scanSeries(c) {
+  if (S.scanTf === "5m") return { k: c.k5, live: c.live };
+  return { k: (c.tfK && c.tfK[S.scanTf]) || [], live: (c.tfLive && c.tfLive[S.scanTf]) || null };
+}
+
+export function tradeCheck(c) {
+  const ev = c && c.ev; if (!ev || !ev.plan || ev.state === "Waiting") return null;
+  const p = ev.plan, side = ev.want, tg = side === "bull" ? p.entry + RK.tgt * p.risk : p.entry - RK.tgt * p.risk;
+  const rc = riskCheck(side, p.entry, p.stop, tg, XI.get(c.sym), c.sym);
+  const ok = rc.verdict === "OK" && !againstTrend(side) && rc.stopPct >= 0.4;
+  return { ok, rc };
+}
+
+export async function switchScanTf(tf) {
+  S.scanTf = tf; LS.set("scanTf", tf);
+  if (tf !== "5m" && S.uni.length) {
+    const syms = S.uni.map(s => S.coins.get(s)).filter(c => c && !(c.tfK && c.tfK[tf]));
+    if (syms.length) {
+      toast(`Loading ${tf} candles for ${syms.length} coins…`);
+      await pool(syms, 6, c => loadScanTF(c, tf));
+    }
+  }
+  liveEvalAt = 0;
+  recompute();
+  render.scanner();
+}
 
 /* ---------------- computation ---------------- */
 export function todayCandles(c) {
@@ -28,18 +55,21 @@ export function metrics(c) {
 }
 
 export function evalCoin(c, closedNow) {
-  if (c.k5.length < 60) return;
+  const { k, live } = scanSeries(c);
+  if (k.length < 60) return;
   const want = (c.score ?? 0) >= 0 ? "bull" : "bear";
-  const prev = c.ev; c.ev = OB.evaluate(c.k5, want, c.live);
+  const prev = c.ev; c.ev = OB.evaluate(k, want, live);
   if (!closedNow || !S.ready) return;
   const inTop = (want === "bull" ? S.bull : S.bear).slice(0, TOP).includes(c.sym);
   const ev = c.ev;
+  const tc = tradeCheck(c);
+  const allowAlert = inTop && (!S.alertTradeable || (tc && tc.ok));
   if (ev.confirmedNow) {
-    const key = `${c.sym}|${ev.confirmedNow.t}|${ev.want}`;
-    if (!S.alerted.has(key)) { S.alerted.add(key); LS.set("alerted", [...S.alerted].slice(-300)); addLog(c, ev.state, ev.detail, inTop ? "alert" : "info", ev.plan); }
+    const key = `${c.sym}|${S.scanTf}|${ev.confirmedNow.t}|${ev.want}`;
+    if (!S.alerted.has(key)) { S.alerted.add(key); LS.set("alerted", [...S.alerted].slice(-300)); addLog(c, ev.state, ev.detail, allowAlert ? "alert" : "info", ev.plan); }
   } else if (ev.pinWarn) {
-    const key = `${c.sym}|pin|${c.k5[c.k5.length - 1][0]}`;
-    if (!S.alerted.has(key)) { S.alerted.add(key); LS.set("alerted", [...S.alerted].slice(-300)); addLog(c, ev.state, ev.detail, inTop ? "alert" : "info"); }
+    const key = `${c.sym}|${S.scanTf}|pin|${k[k.length - 1][0]}`;
+    if (!S.alerted.has(key)) { S.alerted.add(key); LS.set("alerted", [...S.alerted].slice(-300)); addLog(c, ev.state, ev.detail, allowAlert ? "alert" : "info"); }
   } else if (ev.state.startsWith("In zone") && (!prev || !prev.state.startsWith("In zone")) && inTop) {
     addLog(c, ev.state, ev.detail, "zone");
   }
@@ -57,7 +87,7 @@ export function recompute() {
   const sec = {}; for (const c of rows) { const s = sec[c.sector] ||= { n: 0, delta: 0, qv: 0, score: 0, intra: 0 }; s.n++; s.delta += c.deltaToday; s.qv += c.qv24; s.score += c.score; s.intra += c.intra; }
   S.sectors = SECTOR_ORDER.filter(k => sec[k]).map(k => ({ name: k, ...sec[k], score: sec[k].score / sec[k].n, intra: sec[k].intra / sec[k].n }));
   S.netDelta = rows.reduce((a, c) => a + c.deltaToday, 0); S.netDelta1h = rows.reduce((a, c) => a + c.delta1h, 0);
-  if (Date.now() - liveEvalAt > 15000) { liveEvalAt = Date.now(); for (const c of rows) { const prev = c.ev; c.ev = OB.evaluate(c.k5, c.bias, c.live) || prev; } }
+  if (Date.now() - liveEvalAt > 15000) { liveEvalAt = Date.now(); for (const c of rows) { const { k, live } = scanSeries(c); if (k.length >= 60) { const prev = c.ev; c.ev = OB.evaluate(k, c.bias, live) || prev; } } }
   S.lastUpd = Date.now();
 }
 
@@ -79,8 +109,13 @@ export function onSpot(d) {
     if (k.x) {
       const lastT = c.k5.length ? c.k5[c.k5.length - 1][0] : 0;
       if (k.t > lastT) { c.k5.push(row); if (c.k5.length > 900) c.k5.splice(0, c.k5.length - 900); }
-      c.live = null; evalCoin(c, true);
+      c.live = null;
+      if (S.scanTf === "5m") evalCoin(c, true);
     } else c.live = row;
+    if (S.scanTf !== "5m" && c.tfLive && c.tfLive[S.scanTf]) {
+      const lv = c.tfLive[S.scanTf];
+      if (k.t >= lv[0]) { lv[2] = Math.max(lv[2], +k.h); lv[3] = Math.min(lv[3], +k.l); lv[4] = +k.c; }
+    }
     if (S.sel === c.sym && S.tf === "5m") detail.onKline(row, k.x);
   }
 }
@@ -101,7 +136,36 @@ export function onFut(d) {
   }
 }
 
-/* ---------------- signals log & notifications ---------------- */
+/* ---------------- webhooks & signals log ---------------- */
+export function formatWebhookText(sym, state, detailTxt, price, plan) {
+  const mode = FUTM ? "Futures" : "Spot";
+  const pTxt = plan ? `\nEntry: ${px(null, plan.entry)} · Stop: ${px(null, plan.stop)} · 2R: ${px(null, plan.t2)}` : "";
+  return `[OB Scanner · ${mode} · ${S.scanTf}] ${baseOf(sym)} — ${state}\nPrice: ${px(null, price)}${pTxt}\n${detailTxt}`;
+}
+
+export async function sendWebhook(text) {
+  const wh = S.webhook || {};
+  const tasks = [];
+  if (wh.url && /^https?:\/\//i.test(wh.url.trim())) {
+    tasks.push(fetch(wh.url.trim(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: text }) }));
+  }
+  if (wh.tgToken && wh.tgChat) {
+    tasks.push(fetch(`https://api.telegram.org/bot${encodeURIComponent(wh.tgToken.trim())}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: wh.tgChat.trim(), text }) }));
+  }
+  if (!tasks.length) return { sent: 0 };
+  const res = await Promise.allSettled(tasks);
+  const ok = res.filter(r => r.status === "fulfilled" && r.value.ok).length;
+  return { sent: tasks.length, ok };
+}
+
+export async function testWebhook() {
+  const text = formatWebhookText("BTCUSDT", "Test alert", "Webhook connection test from Order Block Scanner.", S.tBTCUSDT?.last || 0, null);
+  const r = await sendWebhook(text);
+  if (!r.sent) toast("Enter a Discord webhook URL or Telegram bot token + chat ID first.");
+  else if (r.ok === r.sent) toast("Webhook test sent!");
+  else toast("Webhook failed (check URL/token or CORS). Discord & Telegram bot APIs allow browser POSTs.");
+}
+
 export function addLog(c, state, detailTxt, level, plan) {
   if (level === "info" && !S.logInfo) return;
   const e = { t: Date.now(), sym: c.sym, state, detail: detailTxt, level, px: c.last, plan: plan ? { entry: plan.entry, stop: plan.stop, t2: plan.t2, t46: plan.t46 } : null };
@@ -111,6 +175,7 @@ export function addLog(c, state, detailTxt, level, plan) {
     toast(`<b>${esc(c.base)}</b> · ${esc(state)}<br><span class="mut">${esc(detailTxt)}</span>`);
     if (S.notify && typeof Notification !== "undefined" && Notification.permission === "granted") { try { new Notification(`${c.base}: ${state}`, { body: detailTxt, tag: c.sym }); } catch { } }
     if (S.sound) beep();
+    sendWebhook(formatWebhookText(c.sym, state, detailTxt, c.last, plan)).catch(() => { });
     const el = document.querySelector(`.coin[data-s="${c.sym}"]`); if (el) el.classList.add("flash");
   }
   if (S.tab === "signals") render.signals();
@@ -189,6 +254,7 @@ export const render = {
     if (q) rows = rows.filter(c => c.base.includes(q) || c.sector.toUpperCase().includes(q));
     if (S.filter === "bull") rows = rows.filter(c => S.bull.includes(c.sym)); else if (S.filter === "bear") rows = rows.filter(c => S.bear.includes(c.sym));
     else if (S.filter === "watch") rows = rows.filter(c => S.watch.has(c.sym)); else if (S.filter === "setup") rows = rows.filter(c => c.ev && c.ev.state !== "Waiting");
+    else if (S.filter === "tradeable") rows = rows.filter(c => { const tc = tradeCheck(c); return tc && tc.ok; });
     const key = { score: c => -Math.abs(c.score), chg: c => -c.chg24, vol: c => -c.volRatio, vwap: c => -Math.abs(c.vwapDist), flow: c => -Math.abs(c.deltaToday), name: c => c.base }[S.sort] || (c => -Math.abs(c.score));
     rows.sort((a, b) => { const x = key(a), y = key(b); return x < y ? -1 : x > y ? 1 : 0; });
     $("#ccount").textContent = `${rows.length} coins`;
@@ -209,7 +275,7 @@ export const render = {
           <span>Taker flow 1h</span><b class="num ${cls(c.delta1h)}">${usd(c.delta1h)}</b>
         </div>
         ${spark(closes)}
-        <div class="f">${ev ? `<span class="pill ${stTone(ev)}">${shortState(ev.state)}</span>` : ""}${ev && ev.state !== "Waiting" ? trendTag(ev.want, true) : ""}<button class="tmbtn" data-tm="${c.sym}" data-side="${ev ? ev.want : c.bias}" title="Time Machine: replay this setup on ${c.base}'s past candles">⏱ Replay</button><button class="tmbtn" style="margin-left:0" data-cr="${c.sym}" title="Full live report for ${c.base}">📊 Report</button>${demoBtn(c.sym, ev ? ev.want : c.bias, ev && ev.state !== "Waiting" ? ev.plan : null, "scanner card")}</div>`;
+        <div class="f">${ev ? `<span class="pill ${stTone(ev)}">${shortState(ev.state)}</span>` : ""}${(() => { const tc = tradeCheck(c); return tc ? `<span class="pill ${tc.ok ? "bull" : tc.rc.verdict === "OK" ? "warn" : "bear"}" title="${esc(tc.rc.reasons[0] || (tc.ok ? "Passes Risk rules, with BTC trend, stop ≥ 0.4%" : "Against BTC trend or tight stop < 0.4%"))}">${tc.ok ? "✓ OK" : tc.rc.verdict === "OK" ? "⚠ filter" : "⛔ " + tc.rc.verdict}</span>` : ""; })()}${ev && ev.state !== "Waiting" ? trendTag(ev.want, true) : ""}<button class="tmbtn" data-tm="${c.sym}" data-side="${ev ? ev.want : c.bias}" data-tf="${S.scanTf}" title="Time Machine: replay this setup on ${c.base}'s past candles">⏱ Replay</button><button class="tmbtn" style="margin-left:0" data-cr="${c.sym}" title="Full live report for ${c.base}">📊 Report</button>${demoBtn(c.sym, ev ? ev.want : c.bias, ev && ev.state !== "Waiting" ? ev.plan : null, "scanner card")}</div>`;
     };
     const orderKey = rows.map(c => c.sym).join(",");
     if (box._key !== orderKey) {
@@ -228,10 +294,18 @@ export const render = {
   },
   scanner() { if (!S.rows) return; render.bias(); render.sectors(); render.lists(); render.cards(); },
   signals() {
-    const L = S.log;
-    $("#v-signals").innerHTML = `<div class="card"><h3>Signals log <span class="r" style="display:flex;gap:8px;align-items:center"><label class="mut"><input type="checkbox" id="loginfo" ${S.logInfo ? "checked" : ""}> also log coins outside the top lists</label><button class="iconbtn" id="clearlog">Clear</button></span></h3>
-    <p class="note">Logged in this browser while the page is open and saved in localStorage. <b>Alert</b> rows come from top-${TOP} coins: either a confirmed reversal off a fresh 5m order block on the right side of VWAP, or a pin-bar exit warning on an open setup. Alert rows trigger a notification and a sound if you turned those on. <b>Zone</b> rows mean a top coin's price entered a zone. <b>Info</b> rows are the same signals on other coins.</p>
-    ${L.length ? `<div class="tw"><table><thead><tr><th>Time (${tzLbl()})</th><th>Coin</th><th>Type</th><th>State</th><th class="r">Price</th><th class="r">Entry</th><th class="r">Stop</th><th class="r">1:2</th><th class="r">1:4.6</th><th>Detail</th><th></th></tr></thead><tbody>${L.map(e => { const c = S.coins.get(e.sym); const p = e.plan; return `<tr class="click" data-open="${e.sym}"><td class="num">${dmh(e.t)}</td><td><b>${baseOf(e.sym)}</b></td><td><span class="pill ${e.level === "alert" ? "acc" : e.level === "zone" ? "warn" : ""}">${e.level}</span></td><td>${esc(e.state)}</td><td class="r num">${px(c, e.px)}</td><td class="r num">${p ? px(c, p.entry) : "–"}</td><td class="r num">${p ? px(c, p.stop) : "–"}</td><td class="r num">${p ? px(c, p.t2) : "–"}</td><td class="r num">${p ? px(c, p.t46) : "–"}</td><td style="white-space:normal;min-width:260px" class="mut">${esc(e.detail)}</td><td><button class="tmbtn" data-tm="${e.sym}" data-side="${/bullish|long/i.test(e.state + " " + e.detail) ? "bull" : "bear"}" title="Time Machine: replay this setup">⏱</button>${demoBtn(e.sym, /bullish|long/i.test(e.state + " " + e.detail) ? "bull" : "bear", p, "signal " + dmh(e.t), "sm")}</td></tr>`; }).join("")}</tbody></table></div>` : `<div class="empty">No signals yet. They appear here when a 5-minute candle closes with a setup.</div>`}</div>`;
+    const L = S.log, wh = S.webhook || {};
+    $("#v-signals").innerHTML = `<div class="card"><h3>Signals log <span class="r" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><label class="mut"><input type="checkbox" id="alerttradeable" ${S.alertTradeable ? "checked" : ""}> alert only on ✓ Tradeable setups</label><label class="mut"><input type="checkbox" id="loginfo" ${S.logInfo ? "checked" : ""}> also log coins outside the top lists</label><button class="iconbtn" id="clearlog">Clear</button></span></h3>
+    <p class="note">Logged in this browser while the page is open and saved in localStorage. <b>Alert</b> rows come from top-${TOP} coins: either a confirmed reversal off a fresh ${S.scanTf} order block on the right side of VWAP, or a pin-bar exit warning on an open setup. Alert rows trigger a notification, sound, and optional webhook if configured. <b>Zone</b> rows mean a top coin's price entered a zone. <b>Info</b> rows are the same signals on other coins.</p>
+    <details class="manual" style="margin-bottom:12px" ${(wh.url || wh.tgToken) ? "open" : ""}><summary>Phone / Webhook alerts (Discord or Telegram, saved in this browser)</summary>
+      <div class="form">
+        <label style="grid-column:span 2">Discord Webhook URL<input id="wh-url" type="url" placeholder="https://discord.com/api/webhooks/..." value="${esc(wh.url || "")}"></label>
+        <label>Telegram Bot Token<input id="wh-tgtok" type="password" placeholder="123456:ABC..." value="${esc(wh.tgToken || "")}"></label>
+        <label>Telegram Chat ID<input id="wh-tgchat" placeholder="-100123456789" value="${esc(wh.tgChat || "")}"></label>
+        <div style="align-self:end"><button class="btn sm" id="wh-test">Send test alert</button></div>
+      </div>
+    </details>
+    ${L.length ? `<div class="tw"><table><thead><tr><th>Time (${tzLbl()})</th><th>Coin</th><th>Type</th><th>State</th><th class="r">Price</th><th class="r">Entry</th><th class="r">Stop</th><th class="r">1:2</th><th class="r">1:4.6</th><th>Detail</th><th></th></tr></thead><tbody>${L.map(e => { const c = S.coins.get(e.sym); const p = e.plan; return `<tr class="click" data-open="${e.sym}"><td class="num">${dmh(e.t)}</td><td><b>${baseOf(e.sym)}</b></td><td><span class="pill ${e.level === "alert" ? "acc" : e.level === "zone" ? "warn" : ""}">${e.level}</span></td><td>${esc(e.state)}</td><td class="r num">${px(c, e.px)}</td><td class="r num">${p ? px(c, p.entry) : "–"}</td><td class="r num">${p ? px(c, p.stop) : "–"}</td><td class="r num">${p ? px(c, p.t2) : "–"}</td><td class="r num">${p ? px(c, p.t46) : "–"}</td><td style="white-space:normal;min-width:260px" class="mut">${esc(e.detail)}</td><td><button class="tmbtn" data-tm="${e.sym}" data-side="${/bullish|long/i.test(e.state + " " + e.detail) ? "bull" : "bear"}" title="Time Machine: replay this setup">⏱</button>${demoBtn(e.sym, /bullish|long/i.test(e.state + " " + e.detail) ? "bull" : "bear", p, "signal " + dmh(e.t), "sm")}</td></tr>`; }).join("")}</tbody></table></div>` : `<div class="empty">No signals yet. They appear here when a ${S.scanTf} candle closes with a setup.</div>`}</div>`;
   },
   liq() {
     const t = Date.now() - 3600000; let L = 0, Sh = 0; for (const x of S.liq) if (x.t > t) { if (x.side === "Long") L += x.usd; else Sh += x.usd; }

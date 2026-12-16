@@ -92,8 +92,19 @@ export function isBearPin(k) { const [, o, h, l, cl] = k; const r = h - l, b = M
 export function isBullPin(k) { const [, o, h, l, cl] = k; const r = h - l, b = Math.abs(cl - o), dn = Math.min(o, cl) - l; return r > 0 && dn >= 2 * b && dn >= 0.6 * r; }
 export function pivots(H, L, C) { const P = (H + L + C) / 3; return { P, R1: 2 * P - L, S1: 2 * P - H, R2: P + (H - L), S2: P - (H - L) }; }
 
-export function entrySignals(c, a, vw, dop, obs) {
+export function ema(v, n) {
+  const k = 2 / (n + 1), o = new Array(v.length);
+  let e = v[0] ?? 0;
+  for (let i = 0; i < v.length; i++) { e = i ? v[i] * k + e * (1 - k) : v[i]; o[i] = e; }
+  return o;
+}
+
+export function entrySignals(c, a, vw, dop, obs, opts = {}) {
   const out = [];
+  const needEma = !!opts.emaAlign && c.length >= 50;
+  const clsArr = needEma ? c.map(k => k[4]) : null;
+  const e20 = needEma ? ema(clsArr, 20) : null, e50 = needEma ? ema(clsArr, 50) : null;
+  const minStopPct = +opts.minStopPct || 0;
   for (const ob of obs) {
     const bull = ob.side === "bull", top = ob.top, bot = ob.bot, k = ob.k;
     let touch = null;
@@ -108,9 +119,14 @@ export function entrySignals(c, a, vw, dop, obs) {
       if ((bull && cl < bot) || (!bull && cl > top)) break;
       const conf = bull ? isBullConfirm(c, m) : isBearConfirm(c, m);
       const bias = bull ? (cl > vw[m] && cl > dop[m]) : (cl < vw[m] && cl < dop[m]);
-      if (conf && bias) {
+      const deltaOk = !opts.deltaConfirm || (bull ? (2 * c[m][6] - c[m][5] > 0) : (2 * c[m][6] - c[m][5] < 0));
+      const emaOk = !needEma || (bull ? (cl > e20[m] && e20[m] > e50[m]) : (cl < e20[m] && e20[m] < e50[m]));
+      if (conf && bias && deltaOk && emaOk) {
         const stop = bull ? bot - 0.1 * a[m] : top + 0.1 * a[m]; const risk = Math.abs(cl - stop);
-        if (risk > 0) { out.push({ side: ob.side, m, t: c[m][0], entry: cl, stop, risk, top, bot, obT: ob.t, touch }); found = true; }
+        if (risk > 0 && (!minStopPct || (risk / cl) * 100 >= minStopPct)) {
+          out.push({ side: ob.side, m, t: c[m][0], entry: cl, stop, risk, top, bot, obT: ob.t, touch });
+          found = true;
+        }
         break;
       }
     }
@@ -205,4 +221,4 @@ export function fmt(v) { if (v === null || v === undefined || !isFinite(v)) retu
 export function hm(ms) { const off = _env.tzOff ? _env.tzOff(ms) : 19800000; return new Date(ms + off).toISOString().slice(11, 16); }
 function tzLabel() { return _env.tzLbl ? _env.tzLbl() : "IST"; }
 
-export const OB = { atr, sessionVwap, dayOpen, swings, findOrderBlocks, obStatus, isBullConfirm, isBearConfirm, isBullPin, isBearPin, pivots, entrySignals, tradeState, evaluate, buildup, zs, score, fmt, hm, DAY, setOBEnv };
+export const OB = { atr, sessionVwap, dayOpen, swings, findOrderBlocks, obStatus, isBullConfirm, isBearConfirm, isBullPin, isBearPin, pivots, ema, entrySignals, tradeState, evaluate, buildup, zs, score, fmt, hm, DAY, setOBEnv };

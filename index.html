@@ -27,7 +27,8 @@
     <div class="grid g3"><div class="card" id="bias"></div><div class="card" id="sectors"></div></div>
     <div class="grid g2" style="margin-top:14px"><div class="card" id="lbull"></div><div class="card" id="lbear"></div></div>
     <div class="toolbar"><input class="search" id="search" placeholder="Search coin or sector  ( / )" autocomplete="off">
-      <button class="chip on" data-filter="all">All</button><button class="chip" data-filter="bull">Bullish</button><button class="chip" data-filter="bear">Bearish</button><button class="chip" data-filter="setup">Near a setup</button><button class="chip" data-filter="watch">★ Watchlist</button>
+      <button class="chip on" data-filter="all">All</button><button class="chip" data-filter="bull">Bullish</button><button class="chip" data-filter="bear">Bearish</button><button class="chip" data-filter="setup">Near a setup</button><button class="chip" data-filter="tradeable" title="Passed Risk rules, with BTC trend, stop ≥ 0.4%">✓ Tradeable</button><button class="chip" data-filter="watch">★ Watchlist</button>
+      <select class="sel" id="scantf" title="Order-block timeframe scanned on cards"><option value="5m">OBs: 5m</option><option value="15m">OBs: 15m</option><option value="1h">OBs: 1h</option></select>
       <select class="sel" id="sort"><option value="score">Sort: strongest score</option><option value="chg">Sort: 24h change</option><option value="vol">Sort: volume spike</option><option value="vwap">Sort: distance from VWAP</option><option value="flow">Sort: taker flow</option><option value="name">Sort: name</option></select>
       <span class="mut" id="ccount" style="font-size:12px"></span></div>
     <div class="cards" id="cards"></div>

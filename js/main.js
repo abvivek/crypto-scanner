@@ -2,13 +2,13 @@ import {
   $, esc, S, LS, RK, DM, dmSave, saveRisk, CR, TM, TF_N, DAY, FUTM,
   tzLbl, tzDay, cycleTZ, baseOf, toast, beep, hooks
 } from "./state.js";
-import { pool, loadUniverse, loadCandles, loadOI, loadFunding, loadFundInfo, loadTrend, resolveSym, spotWS, futWS } from "./net.js";
+import { pool, loadUniverse, loadCandles, loadScanTF, loadOI, loadFunding, loadFundInfo, loadTrend, resolveSym, spotWS, futWS } from "./net.js";
 import { renderTrend, renderRisk, renderRiskList } from "./risk.js";
 import { detail, getDetWS } from "./detail.js";
-import { evalCoin, recompute, render, renderBacktest, renderAbout, liqDirty, clearLiqDirty } from "./scanner.js";
+import { evalCoin, recompute, render, renderBacktest, renderAbout, liqDirty, clearLiqDirty, switchScanTf, testWebhook } from "./scanner.js";
 import { renderTM, runTM, openTM, syncTMMode } from "./tm.js";
 import { renderReportTab, openCR, crGo, crStop, crStopStreams, crDrawChart, crSetMainData, crRefresh, crReopen, crOverlay, crFitChart, crUpdateMarkers } from "./report.js";
-import { openDemo, dmStart, dmRenderSheet, dmSheetSym, dmClose, dmCatchUp, dmSync, dmTick, dmFunding, dmCSV, renderDemo, getDmSheet, setDmSheet, getDmStream, dmFitChart } from "./demo.js";
+import { openDemo, dmStart, dmRenderSheet, dmSheetSym, dmClose, dmCatchUp, dmSync, dmTick, dmFunding, dmCSV, renderDemo, getDmSheet, setDmSheet, getDmStream, dmFitChart, dmChartLines } from "./demo.js";
 import { CH, toggleCH } from "./chart.js";
 
 export function setTab(t) {
@@ -43,6 +43,15 @@ function wire() {
     if (cl) { e.preventDefault(); const t = DM.open.find(x => x.id === +cl.dataset.dmclose); if (t) dmClose(t, t.last || t.entry, "Closed by you", Date.now(), "manual"); return; }
     const dmfit = e.target.closest("[data-dmfit]");
     if (dmfit) { e.preventDefault(); dmFitChart(+dmfit.dataset.dmfit); return; }
+    const dmedit = e.target.closest("[data-dmedit]");
+    if (dmedit) {
+      e.preventDefault(); const t = DM.open.find(x => x.id === +dmedit.dataset.dmedit); if (!t) return;
+      const cur = t.last || t.entry, v = +prompt(`New stop price for ${baseOf(t.sym)} (${t.side === "bull" ? "must be below" : "must be above"} ${cur}):`, t.stop);
+      if (!(v > 0)) return;
+      if (t.side === "bull" ? v >= cur : v <= cur) { toast(`Stop must be ${t.side === "bull" ? "below" : "above"} live price.`); return; }
+      t.stop = v; t.be = Math.abs(v - t.entry) < 1e-12; t.editedStop = !t.be;
+      dmSave(); dmChartLines(t); renderDemo(); return;
+    }
     const chb = e.target.closest("[data-ch]");
     if (chb) {
       e.preventDefault(); const k = chb.dataset.ch, on = toggleCH(k);
@@ -69,8 +78,9 @@ function wire() {
       if (e.target.id === "dm-reset" && confirm("Reset the demo account? This deletes all open and closed demo trades in this browser.")) { DM.open = []; DM.closed = []; dmSave(); dmSync(); renderDemo(); return; }
     }
 
+    if (e.target.id === "wh-test") { e.preventDefault(); testWebhook(); return; }
     const tm = e.target.closest("[data-tm]");
-    if (tm) { e.stopPropagation(); e.preventDefault(); openTM(tm.dataset.tm, tm.dataset.side); return; }
+    if (tm) { e.stopPropagation(); e.preventDefault(); openTM(tm.dataset.tm, tm.dataset.side, tm.dataset.tf); return; }
     if (e.target.id === "tm-run") { e.preventDefault(); runTM(); return; }
 
     const cr = e.target.closest("[data-cr]");
@@ -103,6 +113,11 @@ function wire() {
   document.addEventListener("change", e => {
     const t = e.target, id = t.id;
     if (id === "loginfo") { S.logInfo = t.checked; LS.set("logInfo", S.logInfo); }
+    if (id === "alerttradeable") { S.alertTradeable = t.checked; LS.set("alertTradeable", S.alertTradeable); }
+    if (id === "wh-url") { S.webhook = { ...(S.webhook || {}), url: t.value.trim() }; LS.set("webhook", S.webhook); }
+    if (id === "wh-tgtok") { S.webhook = { ...(S.webhook || {}), tgToken: t.value.trim() }; LS.set("webhook", S.webhook); }
+    if (id === "wh-tgchat") { S.webhook = { ...(S.webhook || {}), tgChat: t.value.trim() }; LS.set("webhook", S.webhook); }
+    if (id === "scantf") { switchScanTf(t.value); }
     if (id === "sort") { S.sort = t.value; LS.set("sort", S.sort); render.cards(); }
     if (id === "tm-mode") syncTMMode();
     if (id === "tm-tf") { const N = $("#tm-N"); if (N) N.value = TF_N[t.value]; }
@@ -111,6 +126,8 @@ function wire() {
     if (id === "rk-exec") { RK.exec = t.value === "maker" ? "maker" : "taker"; saveRisk(); renderRisk(); if (S.sel) detail.refresh(); return; }
     if (t.dataset && t.dataset.rk) { const k = t.dataset.rk, v = +t.value; if (isFinite(v)) { RK[k] = k === "maxOpen" || k === "openNow" ? Math.max(0, Math.round(v)) : k === "lev" || k === "maxLev" ? Math.max(1, Math.min(125, Math.round(v))) : v; RK.pnlDay = tzDay(); saveRisk(); renderRisk(); if (S.sel) detail.refresh(); } }
     if (id === "dm-be") { DM.be = t.checked; dmSave(); }
+    if (id === "dm-partial") { DM.partial = t.checked; dmSave(); }
+    if (id === "dm-start") { DM.start = Math.max(1, +t.value || 200); dmSave(); renderDemo(); }
     if (id === "dm-pin") { DM.pin = t.checked; dmSave(); }
     const dmSheet = getDmSheet();
     if (dmSheet) {
@@ -125,6 +142,7 @@ function wire() {
 
   $("#search").addEventListener("input", e => { S.q = e.target.value; if (S.rows) render.cards(); });
   $("#sort").value = S.sort;
+  if ($("#scantf")) $("#scantf").value = S.scanTf || "5m";
   for (const x of document.querySelectorAll("[data-filter]")) x.classList.toggle("on", x.dataset.filter === S.filter);
 
   document.addEventListener("keydown", e => {
@@ -198,11 +216,13 @@ async function boot() {
   await Promise.all([loadFunding(), loadFundInfo()]);
   recompute(); for (const c of S.rows) evalCoin(c, false);
   S.ready = true; $("#loading").style.display = "none"; $("#v-scanner-body").style.display = ""; render.scanner();
+  if (S.scanTf !== "5m") switchScanTf(S.scanTf);
   pool(syms, 3, loadOI).then(() => { recompute(); if (S.tab === "scanner") render.scanner(); });
   const m = location.hash.match(/coin=(\w+)/); if (m && S.coins.has(m[1] + "USDT")) detail.open(m[1] + "USDT");
 
   setInterval(() => { recompute(); if (document.hidden) return; if (S.tab === "scanner" && !S.sel) render.scanner(); if (S.sel) detail.refresh(); }, 3000);
-  setInterval(async () => { try { const { fresh, changed } = await loadUniverse(); await pool(fresh, 4, loadCandles); await pool(fresh, 3, loadOI); if (changed) spotWS.restart(); } catch { } }, 600000);
+  setInterval(async () => { try { const { fresh, changed } = await loadUniverse(); await pool(fresh, 4, loadCandles); if (S.scanTf !== "5m") await pool(fresh, 4, c => loadScanTF(c, S.scanTf)); await pool(fresh, 3, loadOI); if (changed) spotWS.restart(); } catch { } }, 600000);
+  setInterval(() => { if (S.scanTf !== "5m") pool(S.uni.map(s => S.coins.get(s)), 4, c => loadScanTF(c, S.scanTf)).then(() => { recompute(); if (S.tab === "scanner") render.scanner(); }).catch(() => { }); }, S.scanTf === "1h" ? 300000 : 120000);
   setInterval(() => pool(S.uni.map(s => S.coins.get(s)), 3, loadOI), 300000);
   setInterval(loadFunding, 600000);
   setInterval(() => { spotWS.watchdog(30000); futWS.watchdog(90000); const detWS = getDetWS(); if (detWS) detWS.watchdog(30000); }, 10000);

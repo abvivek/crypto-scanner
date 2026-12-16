@@ -55,3 +55,36 @@ test("dmClose accounts for cross-margin liquidation across full account balance"
   dmClose(DM.open[0], hit.exitPx, hit.why, hit.at, "live");
   assert.equal(DM.closed[0].net, -500);
 });
+
+test("DM.partial banks 50% at +2R, moves stop to BE, and computes full trade R accurately", () => {
+  Object.assign(RK, { fee: 0, maker: 0, slip: 0, exec: "taker" });
+  DM.partial = true;
+  DM.be = false;
+  const t0 = 1700000000000;
+  const t = {
+    id: 3, sym: "SOLUSDT", side: "bull", entry: 100, stop: 99, stop0: 99, target: 104,
+    qty: 10, qty0: 10, notional: 1000, fut: false, t0, chk: t0,
+    hi: 100, lo: 100, last: 100, exec: "taker", src: "test", fill: "live", rr: 4,
+    be: false, tp1: false, realized: 0, realizedFees: 0
+  };
+  DM.open = [t];
+  DM.closed = [];
+
+  // Price hits +2R (102) without hitting 4R target (104)
+  const r1 = dmStep(t, 102.2, 102.5, 100.5, t0 + 60000);
+  assert.equal(r1.tp1Moved, true);
+  assert.equal(r1.tp1Px, 102);
+  assert.equal(t.tp1, true);
+  assert.equal(t.be, true);
+  assert.equal(t.stop, 100);
+  assert.equal(t.qty, 5);
+  assert.equal(t.realized, 10); // 5 qty * +$2
+
+  // Remaining 50% runs to 4R target (104) => +$20 more => +$30 total = +3R on initial $10 risk
+  const r2 = dmStep(t, 104, 104.2, 101.8, t0 + 120000);
+  assert.equal(r2.why, "Target hit");
+  dmClose(t, r2.exitPx, r2.why, r2.at, "live");
+  assert.equal(DM.closed[0].net, 30);
+  assert.equal(DM.closed[0].R, 3);
+  DM.partial = false;
+});

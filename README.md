@@ -10,11 +10,11 @@ A live order-block and market-structure dashboard for **Binance USDT-M perpetual
 
 | Tab | What it does |
 |---|---|
-| **Scanner** | Live order-block setups across the top 50 USDT perpetuals, long and short. |
-| **Signals** | Fresh entries with entry, stop, target and R:R, plus exit warnings such as pin-bar reversals. |
+| **Scanner** | Live order-block setups across the top 50 USDT perpetuals (`5m` / `15m` / `1h`), long and short, with a **✓ Tradeable** filter (`OK` + BTC trend + `>= 0.4%` stop). |
+| **Signals** | Fresh entries with entry, stop, target and R:R, exit warnings (pin-bar reversals), a tradeable-only alert gate, and optional browser-side Discord / Telegram webhooks. |
 | **📊 Coin report** | A full live report for any coin. It covers money flow (taker buy/sell, the trade tape, open interest, funding and the long/short ratio), liquidity (depth bands, walls, spread and estimated stop clusters), structure per timeframe, RSI, VWAP, the 50-day SMA and pivots. It ends with a bias score and verdict, nearest support and resistance, setups on 5m and 1h when price is near a zone, charts, and performance and correlation vs BTC. |
-| **🧪 Demo** | Paper-trade any signal or coin and watch it live. The stop and target close it automatically, liquidation is simulated, and funding is tracked. It shows P/L in $ and R, a journal, stats and an equity curve, and exports CSV. Trades are saved in your browser and caught up from 1m candles when you reopen the page. |
-| **⏱ Time Machine** | Replays a setup on past candles and runs a Monte Carlo of possible outcomes. |
+| **🧪 Demo** | Paper-trade any signal or coin and watch it live. Supports custom starting balance, optional 50% partial take-profit at +2R (moves stop to BE), editable open stops, simulated liquidation and funding, Long/Short/source breakdown, equity curve and CSV export. Trades are saved in your browser and caught up from 1m candles when you reopen the page. |
+| **⏱ Time Machine** | Replays a setup on past candles with optional entry filters (**Delta confirm**, **EMA 20/50 align**, **Min stop %**) and runs a Monte Carlo of possible outcomes. |
 | **Risk** | Position sizing for a small futures account. It covers leverage (5x default, 20x cap), isolated or cross margin, margin required, an estimated liquidation price, funding, and taker vs limit-maker fee modes. It blocks trades whose stop sits beyond liquidation or too close to it. |
 | **Liquidations** | A live liquidation feed from the Binance futures stream. |
 | **Backtest** | Historical results of the order-block rules after fees. |

@@ -62,9 +62,11 @@ export const TFMS2 = { "5m": 300000, "15m": 900000, "1h": 3600000, "4h": 1440000
 
 export const S = {
   coins: new Map(), uni: [], fut: new Set(), info: new Map(), tab: "scanner",
-  filter: LS.get("filter", "all"), sort: LS.get("sort", "score"), q: "",
+  filter: LS.get("filter", "all"), sort: LS.get("sort", "score"), q: "", scanTf: LS.get("scanTf", "5m"),
   watch: new Set(LS.get("watch", [])), theme: LS.get("theme", "dark"),
   notify: LS.get("notify", false), sound: LS.get("sound", false), logInfo: LS.get("logInfo", true),
+  alertTradeable: LS.get("alertTradeable", false),
+  webhook: Object.assign({ url: "", tgToken: "", tgChat: "" }, LS.get("webhook", {})),
   log: LS.get("log", []), liq: [],
   conn: { spot: "wait", fut: "wait", rest: "wait", detail: "off" },
   lastMsg: 0, lastUpd: 0, ready: false, sel: null, tf: "5m",
@@ -110,12 +112,12 @@ export const FINT = new Map();
 export const XI = new Map();
 export const TREND = { on: null, close: null, sma: null, day: null, hist: new Map() };
 export const CR = { sym: LS.get("crSym", "BTCUSDT"), tf: LS.get("crTf", "1h"), gen: 0, k: {}, btc: {}, depth: null, book: null, tape: [], fut: null, t24: null, rank: null, nUsdt: 0, ws: null, timers: [], charts: {}, last: {}, asOf: 0, loading: false, err: null, rankAt: 0, allT: null, _ac: null };
-export const TM = { f: Object.assign({ sym: "BTCUSDT", tf: "5m", side: "bull", mode: "ob", rr: 2, n: 5000, N: 288, stopPct: 0.5, tgtPct: 1, noOverlap: true, trendF: "all", entry: "", stop: "", target: "" }, LS.get("tm", {})), res: null, busy: false, from: null };
+export const TM = { f: Object.assign({ sym: "BTCUSDT", tf: "5m", side: "bull", mode: "ob", rr: 2, n: 5000, N: 288, stopPct: 0.5, tgtPct: 1, noOverlap: true, trendF: "all", deltaConfirm: false, emaAlign: false, minStopPct: 0, entry: "", stop: "", target: "" }, LS.get("tm", {})), res: null, busy: false, from: null };
 
-export const DM_DEF = { start: 200, open: [], closed: [], be: false, pin: true, seq: 1 };
+export const DM_DEF = { start: 200, open: [], closed: [], be: false, pin: true, partial: false, seq: 1 };
 export const DM_KEY = FUTM ? "demoF" : "demo";
 export const DM = Object.assign({}, DM_DEF, LS.get(DM_KEY, null) || (FUTM ? LS.get("demo", {}) : {}));
-export const dmSave = () => LS.set(DM_KEY, { start: DM.start, open: DM.open, closed: DM.closed, be: DM.be, pin: DM.pin, seq: DM.seq });
+export const dmSave = () => LS.set(DM_KEY, { start: DM.start, open: DM.open, closed: DM.closed, be: DM.be, pin: DM.pin, partial: DM.partial, seq: DM.seq });
 
 export const DEMO_TAG = `<span class="pill demo" title="Paper trade: simulated in this browser only. Nothing is sent to Binance.">DEMO · no real money</span>`;
 export const demoBtn = (sym, side, p, src, cls2) => `<button class="tmbtn demob ${cls2 || ""}" data-demo="${sym}" data-side="${side || "bull"}"${p ? ` data-entry="${p.entry}" data-stop="${p.stop}"` : ""} data-src="${esc(src || "")}" title="Paper-trade this (DEMO, no real money)">▶ Demo</button>`;

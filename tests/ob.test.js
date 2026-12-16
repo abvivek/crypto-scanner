@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  atr, sessionVwap, dayOpen, swings, findOrderBlocks, obStatus,
+  atr, ema, sessionVwap, dayOpen, swings, findOrderBlocks, obStatus,
   isBullConfirm, isBearConfirm, isBullPin, isBearPin, pivots,
   entrySignals, evaluate, buildup, score, DAY
 } from "../js/ob.js";
@@ -85,4 +85,32 @@ test("pin-bar helpers, buildup, and score behave as expected", () => {
   score(rows);
   assert.ok(rows[0].score > 0 && rows[0].score100 > 50);
   assert.ok(rows[1].score < 0 && rows[1].score100 < 50);
+});
+
+test("ema and entrySignals opts (deltaConfirm, emaAlign, minStopPct) filter signals cleanly", () => {
+  const t0 = Date.UTC(2026, 11, 15, 0, 0, 0);
+  const c = [];
+  for (let i = 0; i < 65; i++) {
+    const t = t0 + i * 300000;
+    let o = 100, h = 100.5, l = 99.5, cl = 100.1, buy = 60000;
+    if (i === 10) h = 102;
+    if (i === 25) { o = 100.5; h = 100.8; l = 99; cl = 99.2; }
+    else if (i === 26) { o = 99.2; h = 104; l = 99.1; cl = 103.5; }
+    else if (i > 26 && i < 40) { o = 103; h = 103.5; l = 102.5; cl = 103.2; }
+    else if (i === 40) { o = 103; h = 103; l = 100.4; cl = 101; }
+    else if (i === 41) { o = 101; h = 103.8; l = 100.9; cl = 103.5; buy = 40000; } // weak taker buy ratio (40%)
+    else if (i > 41) { o = 103.5; h = 104; l = 103; cl = 103.8; }
+    c.push([t, o, h, l, cl, 100000, buy]);
+  }
+  const e20 = ema(c, 20);
+  assert.equal(e20.length, c.length);
+  const a = atr(c), vw = sessionVwap(c), dop = dayOpen(c), obs = findOrderBlocks(c, a);
+  const base = entrySignals(c, a, vw, dop, obs);
+  assert.ok(base.some(s => s.m === 41));
+  const withDelta = entrySignals(c, a, vw, dop, obs, { deltaConfirm: true });
+  assert.equal(withDelta.some(s => s.m === 41), false);
+  const withEma = entrySignals(c, a, vw, dop, obs, { emaAlign: true });
+  assert.ok(withEma.some(s => s.m === 41));
+  const withMinStop = entrySignals(c, a, vw, dop, obs, { minStopPct: 10 });
+  assert.equal(withMinStop.some(s => s.m === 41), false);
 });

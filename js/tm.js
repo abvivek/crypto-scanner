@@ -25,7 +25,7 @@ export function runReplay(c, cfg) {
   const dir = cfg.side === "bull" ? 1 : -1, cost = cfg.rates || { fee: cfg.fee / 100, slip: cfg.slip / 100 }, trades = []; let open = 0, skipped = 0, found = 0;
   if (cfg.mode === "ob") {
     const a = OB.atr(c), vw = OB.sessionVwap(c), dop = OB.dayOpen(c), obs = OB.findOrderBlocks(c, a);
-    const sigs = OB.entrySignals(c, a, vw, dop, obs).filter(s => s.side === cfg.side); found = sigs.length; let busy = -1;
+    const sigs = OB.entrySignals(c, a, vw, dop, obs, { deltaConfirm: cfg.deltaConfirm, emaAlign: cfg.emaAlign, minStopPct: cfg.minStopPct }).filter(s => s.side === cfg.side); found = sigs.length; let busy = -1;
     for (const s of sigs) {
       if (cfg.noOverlap && s.m <= busy) { skipped++; continue; }
       const tg = s.entry + dir * cfg.rr * s.risk, r = simTrade(c, s.m, dir, s.entry, s.stop, tg, cfg.N, cost);
@@ -118,7 +118,10 @@ function tmForm() {
     <label class="fx-only">Stop %<input id="tm-sp" type="number" step="0.05" min="0.05" value="${f.stopPct}"></label>
     <label class="fx-only">Target %<input id="tm-tp" type="number" step="0.05" min="0.05" value="${f.tgtPct}"></label>
     <label>BTC trend filter<select id="tm-tr"><option value="all" ${f.trendF === "all" ? "selected" : ""}>All trades</option><option value="on" ${f.trendF === "on" ? "selected" : ""}>Only when BTC trend ON</option><option value="off" ${f.trendF === "off" ? "selected" : ""}>Only when OFF</option></select></label>
+    <label class="ob-only">Min stop %<input id="tm-minstop" type="number" step="0.1" min="0" value="${f.minStopPct || 0}" title="Skip signals whose stop distance is tighter than this % (0 = off)"></label>
     <label class="chk"><input type="checkbox" id="tm-ov" ${f.noOverlap ? "checked" : ""}> One trade at a time</label>
+    <label class="chk ob-only" title="Require taker buy volume > 55% (bull) or < 45% (bear) on signal candle"><input type="checkbox" id="tm-delta" ${f.deltaConfirm ? "checked" : ""}> Delta confirm</label>
+    <label class="chk ob-only" title="Require close aligned with EMA20/EMA50 trend"><input type="checkbox" id="tm-ema" ${f.emaAlign ? "checked" : ""}> EMA 20/50 align</label>
   </div>
   <details class="manual" ${f.entry ? "open" : ""}><summary>Manual levels (optional): entry, stop, target</summary>
     <div class="form"><label>Entry<input id="tm-e" type="number" step="any" value="${f.entry}"></label><label>Stop<input id="tm-s" type="number" step="any" value="${f.stop}"></label><label>Target<input id="tm-t" type="number" step="any" value="${f.target}"></label>
@@ -132,6 +135,7 @@ export function readTM() {
   f.sym = resolveSym(raw) || (raw + "USDT");
   f.tf = v("tm-tf"); f.side = v("tm-side"); f.mode = v("tm-mode"); f.n = +v("tm-n"); f.N = Math.max(5, +v("tm-N") || TF_N[f.tf]); f.rr = Math.max(0.3, +v("tm-rr") || 2);
   f.stopPct = Math.max(0.02, +v("tm-sp") || 0.5); f.tgtPct = Math.max(0.02, +v("tm-tp") || 1); f.trendF = v("tm-tr"); f.noOverlap = $("#tm-ov").checked;
+  f.deltaConfirm = !!$("#tm-delta")?.checked; f.emaAlign = !!$("#tm-ema")?.checked; f.minStopPct = Math.max(0, +v("tm-minstop") || 0);
   f.entry = v("tm-e"); f.stop = v("tm-s"); f.target = v("tm-t");
   const e = +f.entry, s = +f.stop, t = +f.target;
   if (e > 0 && s > 0 && t > 0 && (t - e) * (e - s) > 0) { f.side = t > e ? "bull" : "bear"; f.rr = +(Math.abs(t - e) / Math.abs(e - s)).toFixed(2); f.stopPct = +(Math.abs(e - s) / e * 100).toFixed(3); f.tgtPct = +(Math.abs(t - e) / e * 100).toFixed(3); }
@@ -211,8 +215,9 @@ function tmResultHTML() {
   <div class="card" style="margin-top:14px"><h3>Past cases <span class="r mut">latest ${Math.min(40, st.n)} of ${st.n}</span></h3><div class="tw"><table><thead><tr><th>Time (${tzLbl()})</th><th class="r">Entry</th><th class="r">Stop</th><th class="r">Target</th><th>Outcome</th><th class="r">Candles</th><th class="r">Net R</th><th>BTC trend</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 
-export function openTM(sym, side) {
-  const c = S.coins.get(sym), f = TM.f; f.sym = sym; f.mode = "ob"; f.tf = "5m"; f.N = TF_N["5m"]; f.trendF = "all"; f.rr = +RK.tgt || 2; f.n = 5000;
+export function openTM(sym, side, tf) {
+  const c = S.coins.get(sym), f = TM.f, useTf = TFMS[tf] ? tf : (TFMS[S.scanTf] ? S.scanTf : "5m");
+  f.sym = sym; f.mode = "ob"; f.tf = useTf; f.N = TF_N[useTf]; f.trendF = "all"; f.rr = +RK.tgt || 2; f.n = 5000;
   const ev = c && c.ev; f.side = side || (ev ? ev.want : (c && c.bias) || "bull");
   const p = ev && ev.want === f.side ? ev.plan : null;
   if (p) { f.entry = +p.entry.toPrecision(8); f.stop = +p.stop.toPrecision(8); f.target = +(f.side === "bull" ? p.entry + f.rr * p.risk : p.entry - f.rr * p.risk).toPrecision(8); TM.from = p.src; } else { f.entry = f.stop = f.target = ""; TM.from = null; }

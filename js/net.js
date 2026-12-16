@@ -184,6 +184,16 @@ export async function loadCandles(c) {
   const prev = d.find(k => k[0] === today0 - DAY); c.piv = prev ? pivots(prev[2], prev[3], prev[4]) : null; c.pivDay = today0;
 }
 
+export async function loadScanTF(c, tf) {
+  if (!c || tf === "5m") return;
+  const ms = TFMS[tf] || 900000;
+  const ks = (await spot(`/api/v3/klines?symbol=${c.sym}&interval=${tf}&limit=300`)).map(parseK);
+  const now = Date.now();
+  c.tfK ||= {}; c.tfLive ||= {};
+  c.tfK[tf] = ks.filter(k => k[0] + ms <= now);
+  c.tfLive[tf] = ks.find(k => k[0] + ms > now) || null;
+}
+
 export async function loadOI(c) {
   if (!S.fut.has(c.sym)) { c.oiChg = null; return; }
   const h = await fut(`/futures/data/openInterestHist?symbol=${c.sym}&period=1h&limit=25`);
