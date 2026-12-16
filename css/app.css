@@ -59,6 +59,10 @@ select.sel{border:1px solid var(--line);background:var(--card);border-radius:10p
 .dbody{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:14px;padding:14px 16px}
 .chartwrap{position:relative;height:520px;border:1px solid var(--line);border-radius:var(--r);background:var(--card);overflow:hidden}
 #chart{position:absolute;inset:0}#ovl{position:absolute;inset:0;pointer-events:none;z-index:2}
+.chud{position:absolute;top:8px;left:10px;z-index:3;pointer-events:none;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:12px;padding:4px 9px;border-radius:8px;background:color-mix(in srgb,var(--card) 82%,transparent);backdrop-filter:blur(4px);border:1px solid color-mix(in srgb,var(--line) 70%,transparent);max-width:calc(100% - 76px)}
+.chtools{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.chbtn{border:1px solid var(--line);background:var(--card2);border-radius:8px;padding:3px 9px;font-size:11px;font-weight:600;color:var(--mut)}
+.chbtn:hover{border-color:var(--acc);color:var(--txt)}.chbtn.on{background:var(--acc-s);border-color:var(--acc);color:var(--acc)}
 .seg{display:inline-flex;background:var(--card2);border-radius:10px;padding:3px;gap:2px}.seg button{border:0;background:none;padding:5px 11px;border-radius:8px;font-weight:600;font-size:12px;color:var(--mut)}.seg button.on{background:var(--card);color:var(--txt);box-shadow:var(--sh)}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut);margin-top:8px}.legend i{display:inline-block;width:12px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
 .state{border-radius:12px;padding:12px 14px;margin-bottom:12px;border:1px solid var(--line);background:var(--card)}

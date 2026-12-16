@@ -132,11 +132,29 @@ export function dmSync() {
 
 export function dmMsg(d) {
   if (!d || !d.s) return; const sym = d.s;
-  if (d.e === "aggTrade") { const p = +d.p; dmLive[sym] = p; for (const t of DM.open.filter(x => x.sym === sym)) dmPx(t, p, p, p, d.T, "live"); return; }
+  if (d.e === "aggTrade") {
+    const p = +d.p; dmLive[sym] = p;
+    for (const t of DM.open.filter(x => x.sym === sym)) {
+      dmPx(t, p, p, p, d.T, "live");
+      const ch = dmCharts.get(t.id);
+      if (ch && ch.lastBar) {
+        ch.lastBar.close = p;
+        ch.lastBar.high = Math.max(ch.lastBar.high, p);
+        ch.lastBar.low = Math.min(ch.lastBar.low, p);
+        try { ch.s.update(ch.lastBar); } catch { }
+      }
+    }
+    return;
+  }
   if (d.e === "kline") {
     const k = d.k, h = +k.h, l = +k.l, c = +k.c; dmLive[sym] = c;
     for (const t of DM.open.filter(x => x.sym === sym)) {
-      if (k.i === "1m") { if (k.t >= t.t0) dmPx(t, c, h, l, k.T, "live"); else dmPx(t, c, c, c, k.T, "live"); if (k.x) t.chk = Math.max(t.chk, k.T + 1); const ch = dmCharts.get(t.id); if (ch) ch.s.update({ time: (k.t + tzOff(k.t)) / 1000, open: +k.o, high: h, low: l, close: c }); }
+      if (k.i === "1m") {
+        if (k.t >= t.t0) dmPx(t, c, h, l, k.T, "live"); else dmPx(t, c, c, c, k.T, "live");
+        if (k.x) t.chk = Math.max(t.chk, k.T + 1);
+        const ch = dmCharts.get(t.id);
+        if (ch) { ch.lastBar = { time: (k.t + tzOff(k.t)) / 1000, open: +k.o, high: h, low: l, close: c }; ch.s.update(ch.lastBar); }
+      }
       if (k.i === "5m" && k.x && DM.pin && k.t >= t.t0 - 300000) {
         const kk = [k.t, +k.o, h, l, c]; const pin = t.side === "bull" ? OB.isBearPin(kk) && c > t.entry : OB.isBullPin(kk) && c < t.entry;
         if (pin && t.pinAt !== k.t) { t.pinAt = k.t; dmNotify(`${baseOf(sym)}: pin-bar exit warning`, `A ${t.side === "bull" ? "bearish" : "bullish"} pin bar closed on 5m while the demo is in profit (${fR(dmCalc(t, c).R)}). The reel's exit cue: consider Close.`); dmSave(); }
@@ -245,7 +263,7 @@ function eqSVG(curve) {
 }
 function dmOpenCard(t) {
   return `<div class="card dmcard ${t.side}" id="dmc-${t.id}">
-    <div class="dmh"><b class="big2">${baseOf(t.sym)}</b><span class="pill ${t.side}">${t.side === "bull" ? "Long" : "Short"}${t.fut ? ` · ${t.lev}x` : ""}</span>${DEMO_TAG}<span class="r"><button class="btn sm danger" data-dmclose="${t.id}">Close</button></span></div>
+    <div class="dmh"><b class="big2">${baseOf(t.sym)}</b><span class="pill ${t.side}">${t.side === "bull" ? "Long" : "Short"}${t.fut ? ` · ${t.lev}x` : ""}</span>${DEMO_TAG}<span class="r" style="display:flex;gap:6px"><button class="btn sm ghost" data-dmfit="${t.id}" title="Reset chart zoom">Fit</button><button class="btn sm danger" data-dmclose="${t.id}">Close</button></span></div>
     <div id="dms-${t.id}"></div>
     <div class="dmchart" id="dmch-${t.id}"></div>
     <p class="note" style="margin:6px 0 0">Opened ${dmh(t.t0)} ${tzLbl()} · ${t.fill === "signal" ? "filled at the signal price" : "filled at the live price"} · from ${esc(t.src)} · real-money check at entry: ${esc(t.realCheck || "–")}</p>
@@ -285,16 +303,32 @@ export function renderDemo() {
   for (const t of DM.open) dmChart(t);
   dmUpdateOpen();
 }
+export function dmFitChart(id) {
+  const ch = dmCharts.get(id); if (!ch) return;
+  ch.chart.timeScale().fitContent();
+  ch.s.priceScale().applyOptions({ autoScale: true });
+}
 async function dmChart(t) {
   const el = $("#dmch-" + t.id); if (!el || dmCharts.has(t.id)) return;
-  const chart = LightweightCharts.createChart(el, { autoSize: true, ...detail.chartOpts(), crosshair: { mode: 0 }, handleScroll: false, handleScale: false });
-  const s = chart.addCandlestickSeries({ upColor: cssv("--bull"), downColor: cssv("--bear"), borderVisible: false, wickUpColor: cssv("--bull"), wickDownColor: cssv("--bear"), priceFormat: { type: "price", precision: (dmInfo(t.sym) || {}).dec ?? 6, minMove: (dmInfo(t.sym) || {}).tick || 0.000001 }, autoscaleInfoProvider: orig => { const r = orig(); if (!r || !r.priceRange) return r; const lv = [t.stop, t.target, t.entry]; return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...lv), maxValue: Math.max(r.priceRange.maxValue, ...lv) } }; } });
-  const ch = { chart, s, lines: [] }; dmCharts.set(t.id, ch); dmChartLines(t);
+  const chart = LightweightCharts.createChart(el, { autoSize: true, ...detail.chartOpts(), crosshair: { mode: 0 } });
+  const includeTarget = Math.abs(t.target - t.entry) <= 2.5 * Math.abs(t.entry - t.stop0);
+  const s = chart.addCandlestickSeries({
+    upColor: cssv("--bull"), downColor: cssv("--bear"), borderVisible: false,
+    wickUpColor: cssv("--bull"), wickDownColor: cssv("--bear"),
+    priceFormat: { type: "price", precision: (dmInfo(t.sym) || {}).dec ?? 6, minMove: (dmInfo(t.sym) || {}).tick || 0.000001 },
+    autoscaleInfoProvider: orig => {
+      const r = orig(); if (!r || !r.priceRange) return r;
+      const lv = includeTarget ? [t.stop, t.target, t.entry] : [t.stop, t.entry];
+      return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...lv), maxValue: Math.max(r.priceRange.maxValue, ...lv) } };
+    }
+  });
+  const ch = { chart, s, lines: [], lastBar: null }; dmCharts.set(t.id, ch); dmChartLines(t);
   try {
     const start = Math.max(t.t0 - 45 * 60000, Date.now() - 990 * 60000);
     const k = (await spot(`/api/v3/klines?symbol=${t.sym}&interval=1m&startTime=${start}&limit=1000`)).map(parseK);
     if (dmCharts.get(t.id) !== ch || !k.length) return;
-    s.setData(k.map(c => ({ time: (c[0] + tzOff(c[0])) / 1000, open: c[1], high: c[2], low: c[3], close: c[4] })));
+    const bars = k.map(c => ({ time: (c[0] + tzOff(c[0])) / 1000, open: c[1], high: c[2], low: c[3], close: c[4] }));
+    s.setData(bars); ch.lastBar = bars[bars.length - 1];
     const et = Math.floor(t.t0 / 60000) * 60000;
     if (et >= k[0][0]) s.setMarkers([{ time: (et + tzOff(et)) / 1000, position: t.side === "bull" ? "belowBar" : "aboveBar", color: cssv("--info"), shape: t.side === "bull" ? "arrowUp" : "arrowDown", text: "Demo entry" }]);
     chart.timeScale().fitContent();
@@ -302,7 +336,9 @@ async function dmChart(t) {
 }
 function dmChartLines(t) {
   const ch = dmCharts.get(t.id); if (!ch) return; for (const l of ch.lines) ch.s.removePriceLine(l);
-  ch.lines = [[t.entry, "--info", "Entry", 0], [t.stop, "--bear", t.be ? "Stop (BE)" : "Stop", 2], [t.target, "--bull", `Target ${t.rr}R`, 2]].map(([price, c, title, ls]) => ch.s.createPriceLine({ price, color: cssv(c), lineWidth: 1, lineStyle: ls, axisLabelVisible: true, title }));
+  const spec = [[t.entry, "--info", "Entry", 0], [t.stop, "--bear", t.be ? "Stop (BE)" : "Stop", 2], [t.target, "--bull", `Target ${t.rr}R`, 2]];
+  if (t.fut && t.liq > 0 && Math.abs(t.liq - t.entry) <= 3 * Math.abs(t.entry - t.stop0)) spec.push([t.liq, "--warn", "Liq (est.)", 3]);
+  ch.lines = spec.map(([price, c, title, ls]) => ch.s.createPriceLine({ price, color: cssv(c), lineWidth: 1, lineStyle: ls, axisLabelVisible: true, title }));
 }
 export function dmCSV() {
   const head = ["closed_ist", "opened_ist", "coin", "side", "entry", "stop", "target", "exit", "qty", "result", "R", "pnl_usd", "fees_usd", "mfe_R", "mae_R", "held_min", "exit_reason", "resolved", "source", "leverage", "margin_usd", "liq_est", "funding_usd"];

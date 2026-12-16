@@ -5,23 +5,11 @@ import {
 } from "./state.js";
 import { spot, fut, mkStream, parseK, spotWS, exInfo } from "./net.js";
 import { riskCheck, riskHTML, trendTag } from "./risk.js";
+import { CH, barX, chartOpts, bindChartRedraw, bindCrosshairHUD, renderBarHUD, drawOBOverlay, chartToolsHTML } from "./chart.js";
 
+export { barX };
 export let detWS = null;
 export const getDetWS = () => detWS;
-
-export function barX(ts, d, t, step) {
-  if (!d || !d.length) return null;
-  const first = d[0][0], last = d[d.length - 1][0];
-  if (t < first) return ts.logicalToCoordinate((t - first) / step);
-  if (t > last) return ts.logicalToCoordinate((d.length - 1) + (t - last) / step);
-  let lo = 0, hi = d.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1, mt = d[mid][0];
-    if (mt === t) return ts.logicalToCoordinate(mid);
-    if (mt < t) lo = mid + 1; else hi = mid - 1;
-  }
-  return ts.logicalToCoordinate(lo);
-}
 
 const buTone = b => b === "Long build-up" || b === "Short covering" ? "bull" : b === "n/a" || !b ? "" : "bear";
 const stTone = ev => !ev || ev.tone === "neutral" ? "" : ev.tone;
@@ -62,7 +50,8 @@ export const detail = {
       <button class="iconbtn tmhead" data-cr="${c.sym}" title="Full live coin report">📊 Report</button>
       <div class="seg" id="tfseg">${["1m", "5m", "15m", "1h"].map(t => `<button data-tf="${t}" class="${S.tf === t ? "on" : ""}">${t}</button>`).join("")}</div>
       <a class="iconbtn" href="${FUTM ? `https://www.binance.com/en/futures/${c.sym}` : `https://www.binance.com/en/trade/${c.base}_USDT?type=spot`}" target="_blank" rel="noopener">Binance ↗</a></div>
-      <div class="dbody"><div><div class="chartwrap"><div id="chart"></div><canvas id="ovl"></canvas><div id="cload" class="loading" style="position:absolute;inset:0;z-index:4;background:var(--card)"><div class="spin"></div>Loading candles…</div></div>
+      <div class="dbody"><div><div class="chartwrap"><div id="chart"></div><div class="chud" id="dhud"></div><canvas id="ovl"></canvas><div id="cload" class="loading" style="position:absolute;inset:0;z-index:4;background:var(--card)"><div class="spin"></div>Loading candles…</div></div>
+      ${chartToolsHTML("det")}
       <div class="legend"><span><i style="background:var(--bull-s);border:1px solid var(--bull)"></i>Bullish OB</span><span><i style="background:var(--bear-s);border:1px solid var(--bear)"></i>Bearish OB</span><span>solid = fresh · dashed = mitigated · faded = broken</span><span><i style="background:var(--acc);height:3px"></i>Session VWAP</span><span><i style="background:var(--mut);height:2px"></i>Prev-day pivots</span><span>Bars: taker buy − sell</span><span>Times ${tzLbl()}</span></div>
       <div class="grid g2" style="margin-top:14px"><div class="card" id="dstats"></div><div class="card" id="dflow"></div></div>
       <div class="card" style="margin-top:14px" id="dzones"></div></div>
@@ -105,6 +94,7 @@ export const detail = {
     this.vol.update({ time: t, value: Math.abs(v), color: v >= 0 ? "rgba(34,197,94,.5)" : "rgba(244,63,94,.5)" });
     if (closed || !this._lastZ || Date.now() - this._lastZ > 5000) { this.computeOverlays(); this._lastZ = Date.now(); }
     else { const vw = OB.sessionVwap(d); this.vw.update({ time: t, value: vw[vw.length - 1] }); }
+    renderBarHUD($("#dhud"), row, this.c);
     this.drawOverlay();
   },
   computeOverlays() {
@@ -115,19 +105,23 @@ export const detail = {
     const a = OB.atr(closed), obs = OB.findOrderBlocks(closed, a); const first = d[Math.max(0, d.length - 400)][0];
     this.zones = obs.map(ob => { const [st, , br] = OB.obStatus(closed, ob); return { side: ob.side, t: ob.t, top: ob.top, bot: ob.bot, status: st, end: br !== null ? closed[br][0] : null }; })
       .filter(z => (z.end === null || z.end >= first)).slice(-16);
+    if (this.cs && closed.length >= 30) {
+      const sigs = OB.entrySignals(closed, a, vw.slice(0, closed.length), OB.dayOpen(closed), obs).filter(s => s.t >= first);
+      this.cs.setMarkers(sigs.slice(-12).map(s => ({ time: (s.t + tzOff(s.t)) / 1000, position: s.side === "bull" ? "belowBar" : "aboveBar", color: cssv(s.side === "bull" ? "--bull" : "--bear"), shape: s.side === "bull" ? "arrowUp" : "arrowDown", text: s.side === "bull" ? "Long" : "Short" })));
+    }
   },
-  chartOpts() {
-    return {
-      layout: { background: { type: "solid", color: cssv("--card") }, textColor: cssv("--mut"), fontFamily: "Inter, system-ui, sans-serif" },
-      grid: { vertLines: { color: cssv("--line") }, horzLines: { color: cssv("--line") } },
-      rightPriceScale: { borderColor: cssv("--line") },
-      timeScale: { borderColor: cssv("--line"), timeVisible: true, secondsVisible: false, rightOffset: 8 }
-    };
+  chartOpts,
+  fitChart() {
+    if (!this.chart || !this.data.length) return;
+    const n = this.data.length;
+    this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 150), to: n + 6 });
+    this.chart.priceScale("right").applyOptions({ autoScale: true });
+    requestAnimationFrame(() => this.drawOverlay());
   },
   drawChart() {
     const el = $("#chart"); if (!el) return; if (this.chart) { this.chart.remove(); this.chart = null; } $("#cload").style.display = "none";
     const c = this.c;
-    this.chart = LightweightCharts.createChart(el, { autoSize: true, ...this.chartOpts(), crosshair: { mode: 0 } });
+    this.chart = LightweightCharts.createChart(el, { autoSize: true, ...chartOpts(), crosshair: { mode: 0 } });
     const pf = { type: "price", precision: Math.min(c.dec ?? 4, 8), minMove: c.tick || 0.0001 };
     this.cs = this.chart.addCandlestickSeries({ upColor: cssv("--bull"), downColor: cssv("--bear"), borderVisible: false, wickUpColor: cssv("--bull"), wickDownColor: cssv("--bear"), priceFormat: pf });
     this.vw = this.chart.addLineSeries({ color: cssv("--acc"), lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: pf });
@@ -140,44 +134,17 @@ export const detail = {
     if (c.piv) for (const k of ["R2", "R1", "P", "S1", "S2"]) this.cs.createPriceLine({ price: c.piv[k], color: k === "P" ? cssv("--mut") : k[0] === "R" ? cssv("--bear") : cssv("--bull"), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: k });
     this.computeOverlays();
     const n = d.length; this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 150), to: n + 6 });
-    this.chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(() => this.drawOverlay()));
-    if (this._ro) this._ro.disconnect(); this._ro = new ResizeObserver(() => requestAnimationFrame(() => this.drawOverlay())); this._ro.observe(el);
+    if (this._ro) this._ro.disconnect();
     if (this._ac) this._ac.abort(); this._ac = new AbortController();
-    let raf = 0; el.addEventListener("pointermove", () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; this.drawOverlay(); }); }, { signal: this._ac.signal, passive: true });
-    el.addEventListener("wheel", () => requestAnimationFrame(() => this.drawOverlay()), { signal: this._ac.signal, passive: true });
+    this._ro = bindChartRedraw(this.chart, el, this._ac, () => this.drawOverlay());
+    bindCrosshairHUD(this.chart, $("#dhud"), () => this.data, () => this.c);
     setTimeout(() => this.drawOverlay(), 80); setTimeout(() => this.drawOverlay(), 400);
   },
   drawOverlay() {
-    const cv = $("#ovl"), el = $("#chart"); if (!cv || !el || !this.chart) return; const dpr = window.devicePixelRatio || 1;
-    const W = el.clientWidth, H = el.clientHeight; if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px"; }
-    const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-    const ts = this.chart.timeScale(), d = this.data; if (!d.length) return;
+    const d = this.data; if (!d.length) return;
     const step = d.length > 1 ? d[1][0] - d[0][0] : 300000;
-    const pw = W - (this.chart.priceScale("right").width() || 60), ph = H - (ts.height() || 28);
-    const xOf = t => barX(ts, d, t, step);
-    const bullC = cssv("--bull"), bearC = cssv("--bear"), bullS = cssv("--bull-s"), bearS = cssv("--bear-s");
-    g.save(); g.beginPath(); g.rect(0, 0, pw, ph); g.clip();
-    let drawn = 0;
-    for (const z of this.zones) {
-      const x1 = xOf(z.t), x2 = z.end ? xOf(z.end) : pw, y1 = this.cs.priceToCoordinate(z.top), y2 = this.cs.priceToCoordinate(z.bot);
-      if (x1 === null || y1 === null || y2 === null || x2 === null) continue; if (x2 < 0 || x1 > pw) continue;
-      const bull = z.side === "bull", c1 = bull ? bullC : bearC, w = Math.max(3, x2 - x1), h = Math.max(2, y2 - y1);
-      g.globalAlpha = z.status === "broken" ? 0.3 : 1;
-      g.fillStyle = bull ? bullS : bearS; g.fillRect(x1, y1, w, h);
-      g.strokeStyle = c1; g.lineWidth = 1; g.setLineDash(z.status === "fresh" ? [] : [5, 4]); g.strokeRect(x1 + .5, y1 + .5, w, h); g.setLineDash([]);
-      if (z.status !== "broken") { g.fillStyle = c1; g.font = "600 11px Inter, system-ui, sans-serif"; g.fillText(`${bull ? "Bull" : "Bear"} OB · ${z.status === "tested" ? "mitigated" : z.status}`, Math.max(4, x1 + 4), bull ? y2 + 13 : y1 - 4); }
-      drawn++;
-    }
-    g.globalAlpha = 1;
-    const p = this.ev && this.ev.plan;
-    if (p) {
-      for (const [n, v, cc] of [["Entry", p.entry, cssv("--info")], ["Stop", p.stop, bearC], ["1:2", p.t2, bullC], ["1:4.6", p.t46, bullC]]) {
-        const y = this.cs.priceToCoordinate(v); if (y === null || y < 0 || y > ph) continue;
-        g.strokeStyle = cc; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(pw - 150, y); g.lineTo(pw, y); g.stroke(); g.setLineDash([]);
-        g.fillStyle = cc; g.font = "700 11px Inter, system-ui"; g.fillText(n, pw - 148, y - 3);
-      }
-    }
-    g.restore(); cv.dataset.zones = drawn;
+    const plan = this.ev && this.ev.plan ? { ...this.ev.plan, side: this.ev.want } : null;
+    drawOBOverlay($("#ovl"), $("#chart"), this.chart, this.cs, d, step, this.zones, plan, this.c, { showBroken: CH.showBroken });
   },
   refresh() {
     const c = this.c; if (!c || !$("#dstats")) return; const ev = S.tf === "5m" ? (c.ev || this.ev) : this.ev;

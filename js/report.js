@@ -5,7 +5,8 @@ import {
 } from "./state.js";
 import { spot, fut, mkStream, parseK, spotWS, exInfo, loadTrend, resolveSym } from "./net.js";
 import { riskCheck, riskHTML, trendTag } from "./risk.js";
-import { detail, barX } from "./detail.js";
+import { detail } from "./detail.js";
+import { CH, chartOpts, bindChartRedraw, bindCrosshairHUD, renderBarHUD, drawOBOverlay, chartToolsHTML } from "./chart.js";
 import { buTone } from "./scanner.js";
 
 const TIP = {
@@ -126,7 +127,7 @@ function crOpenStreams(g) {
   CR.ws = mkStream("report", bases, () => "/stream?streams=" + streams.join("/"), d => {
     if (g !== CR.gen) return; CR.asOf = Date.now();
     if (d.e === "aggTrade") { const sec = Math.floor(d.T / 1000), usdv = +d.p * +d.q, b = CR.tape[CR.tape.length - 1]; const x = b && b.s === sec ? b : (CR.tape.push({ s: sec, buy: 0, sell: 0, n: 0, big: 0 }), CR.tape[CR.tape.length - 1]); if (d.m) x.sell += usdv; else x.buy += usdv; x.n++; x.big = Math.max(x.big, usdv); CR.livePx = +d.p; if (CR.tape.length > 400) CR.tape.splice(0, CR.tape.length - 300); }
-    else if (d.e === "kline") { const k = d.k, row = [k.t, +k.o, +k.h, +k.l, +k.c, +k.q, +k.Q]; upsertK(CR.k[k.i], row); if (k.i === CR.tf) crChartTick(row); }
+    else if (d.e === "kline") { const k = d.k, row = [k.t, +k.o, +k.h, +k.l, +k.c, +k.q, +k.Q]; upsertK(CR.k[k.i], row); if (k.i === CR.tf) crChartTick(row, k.x); }
     else if (d.b !== undefined && d.a !== undefined && d.u !== undefined) CR.book = { b: +d.b, a: +d.a, bq: +d.B, aq: +d.A };
   }); CR.ws.open();
 }
@@ -240,7 +241,8 @@ export function renderReport() {
   $("#cr-body").innerHTML = `
   <div class="grid crg" style="margin-top:14px"><div class="card" id="cr-sit"></div><div class="card" id="cr-flow"></div></div>
   <div class="card" style="margin-top:14px"><h3>Chart <span class="r"><span class="seg" id="cr-tfseg">${CR_TFS.map(t => `<button data-crtf="${t}" class="${CR.tf === t ? "on" : ""}">${t}</button>`).join("")}</span></span></h3>
-    <div class="chartwrap crchart"><div id="cr-chart" style="position:absolute;inset:0"></div><canvas id="cr-ovl" style="position:absolute;inset:0;pointer-events:none;z-index:2"></canvas></div>
+    <div class="chartwrap crchart"><div id="cr-chart" style="position:absolute;inset:0"></div><div class="chud" id="cr-hud"></div><canvas id="cr-ovl" style="position:absolute;inset:0;pointer-events:none;z-index:2"></canvas></div>
+    ${chartToolsHTML("cr", { struct: true })}
     <div class="legend"><span><i style="background:var(--bull-s);border:1px solid var(--bull)"></i>Bullish OB</span><span><i style="background:var(--bear-s);border:1px solid var(--bear)"></i>Bearish OB</span><span><i style="background:var(--acc);height:3px"></i>Session VWAP</span><span><i style="background:var(--warn);height:3px"></i>SMA 50 (this timeframe)</span><span><i style="background:var(--bull);height:2px"></i>Support</span><span><i style="background:var(--bear);height:2px"></i>Resistance</span><span>Volume bars · times ${tzLbl()}</span></div>
     <div class="grid g2" style="margin-top:12px"><div><div class="lbl">${tip("Cumulative buy − sell delta, 5m, last 24h", "delta")}</div><div class="minichart" id="cr-cd"></div></div><div><div class="lbl">${tip("Open interest, 5m, last 24h", "oi")}</div><div class="minichart" id="cr-oi"></div><div class="note" id="cr-oinote"></div></div></div></div>
   <div class="grid g2" style="margin-top:14px"><div class="card" id="cr-liq"></div><div class="card" id="cr-form"></div></div>
@@ -314,11 +316,17 @@ export function crRefresh() {
 
 /* ---------- charts ---------- */
 function crChartData() { return CR.k[CR.tf] || []; }
+export function crFitChart() {
+  const M = CR.charts.main, d = crChartData(); if (!M || !d.length) return;
+  const n = d.length; M.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 160), to: n + 5 });
+  M.chart.priceScale("right").applyOptions({ autoScale: true });
+  requestAnimationFrame(crOverlay);
+}
 export function crDrawChart(keepRange) {
   const el = $("#cr-chart"); if (!el) return; const old = CR.charts.main; let range = null;
   if (old) { if (keepRange) try { range = old.chart.timeScale().getVisibleLogicalRange(); } catch { } try { old.chart.remove(); } catch { } }
   const c = coinMeta(CR.sym), d = crChartData(); if (!d.length) return;
-  const chart = LightweightCharts.createChart(el, { autoSize: true, ...detail.chartOpts(), crosshair: { mode: 0 } });
+  const chart = LightweightCharts.createChart(el, { autoSize: true, ...chartOpts(), crosshair: { mode: 0 } });
   const pf = { type: "price", precision: Math.min(c.dec ?? 4, 8), minMove: c.tick || 0.0001 };
   const cs = chart.addCandlestickSeries({ upColor: cssv("--bull"), downColor: cssv("--bear"), borderVisible: false, wickUpColor: cssv("--bull"), wickDownColor: cssv("--bear"), priceFormat: pf });
   const vw = chart.addLineSeries({ color: cssv("--acc"), lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: pf });
@@ -328,13 +336,29 @@ export function crDrawChart(keepRange) {
   CR.charts.main = { chart, cs, vw, sm, vol, lines: [] };
   crSetMainData();
   const n = d.length; if (range) chart.timeScale().setVisibleLogicalRange(range); else chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 160), to: n + 5 });
-  chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(crOverlay));
-  if (CR._ro) CR._ro.disconnect(); CR._ro = new ResizeObserver(() => requestAnimationFrame(crOverlay)); CR._ro.observe(el);
+  if (CR._ro) CR._ro.disconnect();
   if (CR._ac) CR._ac.abort(); CR._ac = new AbortController();
-  el.addEventListener("pointermove", () => requestAnimationFrame(crOverlay), { signal: CR._ac.signal, passive: true });
-  el.addEventListener("wheel", () => requestAnimationFrame(crOverlay), { signal: CR._ac.signal, passive: true });
+  CR._ro = bindChartRedraw(chart, el, CR._ac, crOverlay);
+  bindCrosshairHUD(chart, $("#cr-hud"), crChartData, () => coinMeta(CR.sym));
   setTimeout(crOverlay, 100); setTimeout(crOverlay, 500);
   CR._srAt = undefined;
+}
+export function crUpdateMarkers() {
+  const M = CR.charts.main; if (!M) return;
+  if (!CH.showStruct) { M.cs.setMarkers([]); return; }
+  const d = crChartData(), closed = d.filter(k => k[0] + TFMS2[CR.tf] <= Date.now());
+  if (closed.length < 30) { M.cs.setMarkers([]); return; }
+  const first = d[Math.max(0, d.length - 500)][0];
+  const st = structureOf(closed).ev.filter(e => e.t >= first).slice(-8).map(e => ({
+    time: (e.t + tzOff(e.t)) / 1000, position: e.side === "bull" ? "aboveBar" : "belowBar",
+    color: cssv(e.side === "bull" ? "--bull" : "--bear"), shape: "circle", text: e.type
+  }));
+  const a = OB.atr(closed), obs = closed.length > 60 ? OB.findOrderBlocks(closed, a) : [];
+  const sigs = OB.entrySignals(closed, a, OB.sessionVwap(closed), OB.dayOpen(closed), obs).filter(s => s.t >= first).slice(-10).map(s => ({
+    time: (s.t + tzOff(s.t)) / 1000, position: s.side === "bull" ? "belowBar" : "aboveBar",
+    color: cssv(s.side === "bull" ? "--bull" : "--bear"), shape: s.side === "bull" ? "arrowUp" : "arrowDown", text: s.side === "bull" ? "OB Long" : "OB Short"
+  }));
+  M.cs.setMarkers([...st, ...sigs].sort((x, y) => x.time - y.time));
 }
 export function crSetMainData() {
   const M = CR.charts.main; if (!M) return; const d = crChartData(), T = k => (k[0] + tzOff(k[0])) / 1000;
@@ -345,26 +369,30 @@ export function crSetMainData() {
   const closed = d.filter(k => k[0] + TFMS2[CR.tf] <= Date.now()); const obs = closed.length > 60 ? OB.findOrderBlocks(closed) : [];
   const first = d[Math.max(0, d.length - 500)][0];
   CR.zonesTF = obs.map(ob => { const [st, , br] = OB.obStatus(closed, ob); return { side: ob.side, t: ob.t, top: ob.top, bot: ob.bot, status: st, end: br !== null ? closed[br][0] : null }; }).filter(z => z.end === null || z.end >= first).slice(-14);
+  crUpdateMarkers();
 }
-function crChartTick(row) { const M = CR.charts.main; if (!M) return; const T = (row[0] + tzOff(row[0])) / 1000; try { M.cs.update({ time: T, open: row[1], high: row[2], low: row[3], close: row[4] }); M.vol.update({ time: T, value: row[5], color: row[4] >= row[1] ? "rgba(34,197,94,.45)" : "rgba(244,63,94,.45)" }); } catch { } if (Date.now() - (CR._fullAt || 0) > 10000) { CR._fullAt = Date.now(); crSetMainData(); } crOverlay(); }
+function crChartTick(row, closed) {
+  const M = CR.charts.main; if (!M) return; const T = (row[0] + tzOff(row[0])) / 1000;
+  try {
+    M.cs.update({ time: T, open: row[1], high: row[2], low: row[3], close: row[4] });
+    M.vol.update({ time: T, value: row[5], color: row[4] >= row[1] ? "rgba(34,197,94,.45)" : "rgba(244,63,94,.45)" });
+    if (["5m", "15m", "1h"].includes(CR.tf)) { const d = crChartData(); if (d.length) { const v = OB.sessionVwap(d); M.vw.update({ time: T, value: v[v.length - 1] }); } }
+  } catch { }
+  renderBarHUD($("#cr-hud"), row, coinMeta(CR.sym));
+  if (closed) crSetMainData();
+  crOverlay();
+}
 function crPriceLines(A) {
   const M = CR.charts.main; if (!M) return; for (const l of M.lines) try { M.cs.removePriceLine(l); } catch { } M.lines = [];
   for (const x of A.res) M.lines.push(M.cs.createPriceLine({ price: x.px, color: cssv("--bear"), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: x.label }));
   for (const x of A.sup) M.lines.push(M.cs.createPriceLine({ price: x.px, color: cssv("--bull"), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: x.label }));
 }
 export function crOverlay() {
-  const M = CR.charts.main, cv = $("#cr-ovl"), el = $("#cr-chart"); if (!M || !cv || !el) return; const dpr = window.devicePixelRatio || 1, W = el.clientWidth, H = el.clientHeight;
-  if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; cv.style.width = W + "px"; cv.style.height = H + "px"; }
-  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
-  const d = crChartData(); if (!d.length) return; const ts = M.chart.timeScale(), step = TFMS2[CR.tf];
-  const pw = W - (M.chart.priceScale("right").width() || 60), ph = H - (ts.height() || 28), xOf = t => barX(ts, d, t, step);
-  g.save(); g.beginPath(); g.rect(0, 0, pw, ph); g.clip(); let n = 0;
-  for (const z of CR.zonesTF || []) {
-    const x1 = xOf(z.t), x2 = z.end ? xOf(z.end) : pw, y1 = M.cs.priceToCoordinate(z.top), y2 = M.cs.priceToCoordinate(z.bot); if ([x1, x2, y1, y2].some(v => v === null)) continue; if (x2 < 0 || x1 > pw) continue;
-    const bull = z.side === "bull"; g.globalAlpha = z.status === "broken" ? 0.3 : 1; g.fillStyle = cssv(bull ? "--bull-s" : "--bear-s"); g.fillRect(x1, y1, Math.max(3, x2 - x1), Math.max(2, y2 - y1));
-    g.strokeStyle = cssv(bull ? "--bull" : "--bear"); g.setLineDash(z.status === "fresh" ? [] : [5, 4]); g.strokeRect(x1 + .5, y1 + .5, Math.max(3, x2 - x1), Math.max(2, y2 - y1)); g.setLineDash([]); n++;
-  }
-  g.restore(); cv.dataset.zones = n;
+  const M = CR.charts.main, d = crChartData(); if (!M || !d.length) return;
+  const setups = CR.A && CR.A.setups;
+  const s = setups && (setups.find(x => x.tf === CR.tf) || setups[0]);
+  const plan = s ? { ...s.p, side: s.side } : null;
+  drawOBOverlay($("#cr-ovl"), $("#cr-chart"), M.chart, M.cs, d, TFMS2[CR.tf], CR.zonesTF, plan, coinMeta(CR.sym), { showBroken: CH.showBroken });
 }
 function crMini(id, data, color) {
   const el = $("#" + id); if (!el) return; let m = CR.charts[id];

@@ -7,8 +7,9 @@ import { renderTrend, renderRisk, renderRiskList } from "./risk.js";
 import { detail, getDetWS } from "./detail.js";
 import { evalCoin, recompute, render, renderBacktest, renderAbout, liqDirty, clearLiqDirty } from "./scanner.js";
 import { renderTM, runTM, openTM, syncTMMode } from "./tm.js";
-import { renderReportTab, openCR, crGo, crStop, crStopStreams, crDrawChart, crSetMainData, crRefresh, crReopen } from "./report.js";
-import { openDemo, dmStart, dmRenderSheet, dmSheetSym, dmClose, dmCatchUp, dmSync, dmTick, dmFunding, dmCSV, renderDemo, getDmSheet, setDmSheet, getDmStream } from "./demo.js";
+import { renderReportTab, openCR, crGo, crStop, crStopStreams, crDrawChart, crSetMainData, crRefresh, crReopen, crOverlay, crFitChart, crUpdateMarkers } from "./report.js";
+import { openDemo, dmStart, dmRenderSheet, dmSheetSym, dmClose, dmCatchUp, dmSync, dmTick, dmFunding, dmCSV, renderDemo, getDmSheet, setDmSheet, getDmStream, dmFitChart } from "./demo.js";
+import { CH, toggleCH } from "./chart.js";
 
 export function setTab(t) {
   S.tab = t;
@@ -40,6 +41,23 @@ function wire() {
     if (tmd && TM.res) { e.stopPropagation(); e.preventDefault(); const f = TM.res.f, c = S.coins.get(f.sym), pl = c && c.ev && c.ev.plan && c.ev.want === f.side ? c.ev.plan : null; openDemo({ sym: f.sym, side: f.side, entry: f.entry || (pl && pl.entry), stop: f.stop || (pl && pl.stop), tmode: f.mode === "ob" && (+f.rr === 2 || +f.rr === 4.6) ? String(+f.rr) : "2", src: `Time Machine ${f.tf}`, useSig: !!(f.entry || pl) }); return; }
     const cl = e.target.closest("[data-dmclose]");
     if (cl) { e.preventDefault(); const t = DM.open.find(x => x.id === +cl.dataset.dmclose); if (t) dmClose(t, t.last || t.entry, "Closed by you", Date.now(), "manual"); return; }
+    const dmfit = e.target.closest("[data-dmfit]");
+    if (dmfit) { e.preventDefault(); dmFitChart(+dmfit.dataset.dmfit); return; }
+    const chb = e.target.closest("[data-ch]");
+    if (chb) {
+      e.preventDefault(); const k = chb.dataset.ch, on = toggleCH(k);
+      for (const x of document.querySelectorAll(`[data-ch="${k}"]`)) x.classList.toggle("on", on);
+      if (k === "logScale") {
+        if (detail.chart) detail.chart.priceScale("right").applyOptions({ mode: on ? 1 : 0 });
+        if (CR.charts.main) CR.charts.main.chart.priceScale("right").applyOptions({ mode: on ? 1 : 0 });
+      }
+      if (k === "showStruct") crUpdateMarkers();
+      if (detail.chart) requestAnimationFrame(() => detail.drawOverlay());
+      if (CR.charts.main) requestAnimationFrame(crOverlay);
+      return;
+    }
+    const chfit = e.target.closest("[data-chfit]");
+    if (chfit) { e.preventDefault(); if (chfit.dataset.chfit === "det") detail.fitChart(); else crFitChart(); return; }
     if (dmSheet) {
       const id = e.target.id;
       if (id === "dm-x" || id === "dm-cancel" || id === "dmsheet") { setDmSheet(null); dmRenderSheet(); return; }
