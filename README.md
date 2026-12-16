@@ -1,6 +1,6 @@
 # Crypto Futures Scanner
 
-A live order-block and market-structure dashboard for **Binance USDT-M perpetual futures**. It runs entirely in your browser on public Binance data: no API keys, no account, no backend, and it **never places trades**.
+A live order-block and market-structure dashboard for **Binance USDT-M perpetual futures**. It runs entirely in your browser on public Binance data: no API keys, no account, no backend, no build step, and it **never places trades**.
 
 **Live:** https://abvivek.github.io/crypto-scanner/
 
@@ -12,15 +12,35 @@ A live order-block and market-structure dashboard for **Binance USDT-M perpetual
 |---|---|
 | **Scanner** | Live order-block setups across the top 50 USDT perpetuals, long and short. |
 | **Signals** | Fresh entries with entry, stop, target and R:R, plus exit warnings such as pin-bar reversals. |
-| **📊 Coin report** | A full live report for any coin. It covers money flow (taker buy/sell, the trade tape, open interest, funding and the long/short ratio), liquidity (depth bands, walls, spread and estimated stop clusters), structure per timeframe, RSI, VWAP, the 50-day SMA and pivots. It ends with a bias score and verdict, nearest support and resistance, a setup when price is near a zone, charts, and performance and correlation vs BTC. |
+| **📊 Coin report** | A full live report for any coin. It covers money flow (taker buy/sell, the trade tape, open interest, funding and the long/short ratio), liquidity (depth bands, walls, spread and estimated stop clusters), structure per timeframe, RSI, VWAP, the 50-day SMA and pivots. It ends with a bias score and verdict, nearest support and resistance, setups on 5m and 1h when price is near a zone, charts, and performance and correlation vs BTC. |
 | **🧪 Demo** | Paper-trade any signal or coin and watch it live. The stop and target close it automatically, liquidation is simulated, and funding is tracked. It shows P/L in $ and R, a journal, stats and an equity curve, and exports CSV. Trades are saved in your browser and caught up from 1m candles when you reopen the page. |
 | **⏱ Time Machine** | Replays a setup on past candles and runs a Monte Carlo of possible outcomes. |
-| **Risk** | Position sizing for a small futures account. It covers leverage (5x default, 20x cap), isolated or cross margin, margin required, an estimated liquidation price, funding and fees (0.05% taker plus 0.02% slippage). It blocks trades whose stop sits beyond liquidation or too close to it. |
+| **Risk** | Position sizing for a small futures account. It covers leverage (5x default, 20x cap), isolated or cross margin, margin required, an estimated liquidation price, funding, and taker vs limit-maker fee modes. It blocks trades whose stop sits beyond liquidation or too close to it. |
 | **Liquidations** | A live liquidation feed from the Binance futures stream. |
 | **Backtest** | Historical results of the order-block rules after fees. |
 | **How it works** | An explanation of the method and the limits. |
 
-Futures is the default market mode. Spot is optional under **Risk → Market mode**.
+Futures is the default market mode. Spot is optional under **Risk → Market mode**. Use the header timezone toggle (**IST / UTC / Local**) to switch display times across charts, logs, and tables.
+
+## Project structure
+
+Zero-build native ES modules compatible with GitHub Pages:
+
+- [index.html](index.html) — HTML shell and layout
+- [css/app.css](css/app.css) — Theme variables and responsive styles
+- [lib/lightweight-charts.js](lib/lightweight-charts.js) — TradingView Lightweight Charts v4.2.3
+- [js/ob.js](js/ob.js) — Pure order-block detection, signal evaluation, and scoring engine
+- [js/state.js](js/state.js) — App state, settings persistence (`localStorage`), timezone & formatting helpers
+- [js/net.js](js/net.js) — Binance REST/WebSocket clients, dual market/book streams, symbol & filter loaders
+- [js/risk.js](js/risk.js) — Position sizing, liquidation estimation, maker/taker cost model, Risk tab UI
+- [js/detail.js](js/detail.js) — Coin detail modal, chart overlays, order-book depth & futures positioning
+- [js/scanner.js](js/scanner.js) — Live universe recomputation, scanner DOM diffing, signals log, liquidations & backtest views
+- [js/tm.js](js/tm.js) — Time Machine historical replay, Monte Carlo simulation, and SVG charts
+- [js/report.js](js/report.js) — Multi-timeframe Coin Report indicators, analysis, and charts
+- [js/demo.js](js/demo.js) — Paper-trading engine, live tracking, 1m candle & funding catch-up, CSV export
+- [js/main.js](js/main.js) — Event wiring, tab routing, timers, and boot sequence
+- [js/bt-data.js](js/bt-data.js) — Embedded 30-day backtest snapshot (`BT` / `BTF`)
+- [tests/](tests/) — Node unit tests (`node:test`)
 
 ## Data sources
 
@@ -36,14 +56,20 @@ Everything is fetched straight from your browser. Nothing is stored on a server.
 - **Demo trades live in one browser.** Clearing site data or switching devices loses them. Export CSV to keep a copy.
 - **Mobile:** iOS Safari pauses background tabs, so demo trades update when you reopen the page.
 
-## Run locally
+## Run locally & test
 
-It's a single self-contained file:
+Serve over HTTP (ES modules require an HTTP server rather than `file://`):
 
 ```bash
 git clone https://github.com/abvivek/crypto-scanner.git
 cd crypto-scanner
 python3 -m http.server 8000   # then open http://localhost:8000
+```
+
+Run the unit tests (Node 20+):
+
+```bash
+npm test
 ```
 
 ## Disclaimer
