@@ -6,7 +6,7 @@ import {
 import { spot, fut, mkStream, parseK, spotWS, exInfo, loadTrend, resolveSym } from "./net.js";
 import { riskCheck, riskHTML, trendTag } from "./risk.js";
 import { detail } from "./detail.js";
-import { CH, chartOpts, bindChartRedraw, bindCrosshairHUD, renderBarHUD, drawOBOverlay, chartToolsHTML } from "./chart.js";
+import { CH, chartOpts, setRecentRange, bindChartRedraw, bindCrosshairHUD, renderBarHUD, drawOBOverlay, chartToolsHTML } from "./chart.js";
 import { buTone } from "./scanner.js";
 
 const TIP = {
@@ -318,7 +318,7 @@ export function crRefresh() {
 function crChartData() { return CR.k[CR.tf] || []; }
 export function crFitChart() {
   const M = CR.charts.main, d = crChartData(); if (!M || !d.length) return;
-  const n = d.length; M.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 160), to: n + 5 });
+  setRecentRange(M.chart, d.length, $("#cr-chart"), 160);
   M.chart.priceScale("right").applyOptions({ autoScale: true });
   requestAnimationFrame(crOverlay);
 }
@@ -335,7 +335,7 @@ export function crDrawChart(keepRange) {
   chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } }); cs.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.2 } });
   CR.charts.main = { chart, cs, vw, sm, vol, lines: [] };
   crSetMainData();
-  const n = d.length; if (range) chart.timeScale().setVisibleLogicalRange(range); else chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 160), to: n + 5 });
+  const n = d.length; if (range) chart.timeScale().setVisibleLogicalRange(range); else setRecentRange(chart, n, el, 160);
   if (CR._ro) CR._ro.disconnect();
   if (CR._ac) CR._ac.abort(); CR._ac = new AbortController();
   CR._ro = bindChartRedraw(chart, el, CR._ac, crOverlay);

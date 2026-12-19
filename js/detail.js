@@ -5,7 +5,7 @@ import {
 } from "./state.js";
 import { spot, fut, mkStream, parseK, spotWS, exInfo } from "./net.js";
 import { riskCheck, riskHTML, trendTag } from "./risk.js";
-import { CH, barX, chartOpts, bindChartRedraw, bindCrosshairHUD, renderBarHUD, drawOBOverlay, chartToolsHTML } from "./chart.js";
+import { CH, barX, chartOpts, setRecentRange, bindChartRedraw, bindCrosshairHUD, renderBarHUD, drawOBOverlay, chartToolsHTML } from "./chart.js";
 
 export { barX };
 export let detWS = null;
@@ -114,7 +114,7 @@ export const detail = {
   fitChart() {
     if (!this.chart || !this.data.length) return;
     const n = this.data.length;
-    this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 150), to: n + 6 });
+    setRecentRange(this.chart, n, $("#chart"), 150);
     this.chart.priceScale("right").applyOptions({ autoScale: true });
     requestAnimationFrame(() => this.drawOverlay());
   },
@@ -133,7 +133,7 @@ export const detail = {
     this.vol.setData(d.map(k => { const v = 2 * k[6] - k[5]; return { time: (k[0] + tzOff(k[0])) / 1000, value: Math.abs(v), color: v >= 0 ? "rgba(34,197,94,.5)" : "rgba(244,63,94,.5)" }; }));
     if (c.piv) for (const k of ["R2", "R1", "P", "S1", "S2"]) this.cs.createPriceLine({ price: c.piv[k], color: k === "P" ? cssv("--mut") : k[0] === "R" ? cssv("--bear") : cssv("--bull"), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: k });
     this.computeOverlays();
-    const n = d.length; this.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 150), to: n + 6 });
+    const n = d.length; setRecentRange(this.chart, n, el, 150);
     if (this._ro) this._ro.disconnect();
     if (this._ac) this._ac.abort(); this._ac = new AbortController();
     this._ro = bindChartRedraw(this.chart, el, this._ac, () => this.drawOverlay());

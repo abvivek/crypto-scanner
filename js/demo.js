@@ -7,6 +7,7 @@ import {
 import { spot, fut, mkStream, parseK, exInfo } from "./net.js";
 import { execRates, levOf, riskCheck } from "./risk.js";
 import { detail } from "./detail.js";
+import { setRecentRange } from "./chart.js";
 
 const dmInfo = sym => S.coins.get(sym) || S.info.get(sym) || null;
 export const dmLive = {};
@@ -322,7 +323,7 @@ export function renderDemo() {
 }
 export function dmFitChart(id) {
   const ch = dmCharts.get(id); if (!ch) return;
-  ch.chart.timeScale().fitContent();
+  setRecentRange(ch.chart, ch.barCount, $("#dmch-" + id), 180);
   ch.s.priceScale().applyOptions({ autoScale: true });
 }
 async function dmChart(t) {
@@ -345,10 +346,10 @@ async function dmChart(t) {
     const k = (await spot(`/api/v3/klines?symbol=${t.sym}&interval=1m&startTime=${start}&limit=1000`)).map(parseK);
     if (dmCharts.get(t.id) !== ch || !k.length) return;
     const bars = k.map(c => ({ time: (c[0] + tzOff(c[0])) / 1000, open: c[1], high: c[2], low: c[3], close: c[4] }));
-    s.setData(bars); ch.lastBar = bars[bars.length - 1];
+    s.setData(bars); ch.lastBar = bars[bars.length - 1]; ch.barCount = bars.length;
     const et = Math.floor(t.t0 / 60000) * 60000;
     if (et >= k[0][0]) s.setMarkers([{ time: (et + tzOff(et)) / 1000, position: t.side === "bull" ? "belowBar" : "aboveBar", color: cssv("--info"), shape: t.side === "bull" ? "arrowUp" : "arrowDown", text: "Demo entry" }]);
-    chart.timeScale().fitContent();
+    setRecentRange(chart, bars.length, el, 180);
   } catch (e) { console.warn("demo chart", e.message); }
 }
 export function dmChartLines(t) {

@@ -57,11 +57,11 @@ select.sel{border:1px solid var(--line);background:var(--card);border-radius:10p
 .dpanel{position:absolute;inset:16px;background:var(--bg);border:1px solid var(--line);border-radius:18px;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.45)}
 .dhead{position:sticky;top:0;z-index:3;background:var(--bg);display:flex;gap:12px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .dbody{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:14px;padding:14px 16px}
-.chartwrap{position:relative;height:520px;border:1px solid var(--line);border-radius:var(--r);background:var(--card);overflow:hidden}
+.chartwrap{position:relative;height:clamp(380px,58vh,600px);min-height:0;border:1px solid var(--line);border-radius:var(--r);background:var(--card);overflow:hidden;contain:layout paint}
 #chart{position:absolute;inset:0}#ovl{position:absolute;inset:0;pointer-events:none;z-index:2}
 .chud{position:absolute;top:8px;left:10px;z-index:3;pointer-events:none;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:12px;padding:4px 9px;border-radius:8px;background:color-mix(in srgb,var(--card) 82%,transparent);backdrop-filter:blur(4px);border:1px solid color-mix(in srgb,var(--line) 70%,transparent);max-width:calc(100% - 76px)}
 .chtools{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:8px}
-.chbtn{border:1px solid var(--line);background:var(--card2);border-radius:8px;padding:3px 9px;font-size:11px;font-weight:600;color:var(--mut)}
+.chbtn{border:1px solid var(--line);background:var(--card2);border-radius:8px;padding:6px 10px;min-height:36px;font-size:12px;font-weight:600;color:var(--mut);touch-action:manipulation}
 .chbtn:hover{border-color:var(--acc);color:var(--txt)}.chbtn.on{background:var(--acc-s);border-color:var(--acc);color:var(--acc)}
 .seg{display:inline-flex;background:var(--card2);border-radius:10px;padding:3px;gap:2px}.seg button{border:0;background:none;padding:5px 11px;border-radius:8px;font-weight:600;font-size:12px;color:var(--mut)}.seg button.on{background:var(--card);color:var(--txt);box-shadow:var(--sh)}
 .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--mut);margin-top:8px}.legend i{display:inline-block;width:12px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
@@ -81,7 +81,7 @@ select.sel{border:1px solid var(--line);background:var(--card);border-radius:10p
 .toast div{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--acc);border-radius:12px;padding:10px 14px;box-shadow:var(--sh);max-width:340px;font-size:13px}
 .loading{padding:60px 20px;text-align:center;color:var(--mut)}.spin{width:28px;height:28px;border:3px solid var(--line);border-top-color:var(--acc);border-radius:50%;animation:sp 1s linear infinite;margin:0 auto 12px}@keyframes sp{to{transform:rotate(360deg)}}
 @media (max-width:1100px){.dbody{grid-template-columns:1fr}.g3{grid-template-columns:1fr}}
-@media (max-width:760px){.g2{grid-template-columns:1fr}.dpanel{inset:0;border-radius:0}.chartwrap{height:400px}.tick.eth,.status .txt{display:none}.big{font-size:24px}main{padding:12px}.sec{grid-template-columns:84px 1fr 1fr 60px}.bar{gap:8px}}
+@media (max-width:760px){.g2{grid-template-columns:1fr}.dpanel{inset:0;border-radius:0}.chartwrap{height:clamp(280px,48svh,440px);border-radius:10px;touch-action:pan-y}.tick.eth,.status .txt{display:none}.big{font-size:24px}main{padding:12px}.sec{grid-template-columns:84px 1fr 1fr 60px}.bar{gap:8px}.chtools{gap:6px}.chbtn{min-height:40px;padding:7px 11px}.chud{top:5px;left:5px;gap:4px 7px;padding:4px 6px;font-size:11px;max-width:calc(100% - 64px)}}
 
 /* time machine + risk */
 .tick.trend.on{border-color:color-mix(in srgb,var(--bull) 45%,var(--line))}.tick.trend.off{border-color:color-mix(in srgb,var(--bear) 45%,var(--line))}
@@ -108,13 +108,13 @@ td .why{font-size:12px;white-space:normal;display:inline-block;max-width:280px;v
 .crverdict{display:grid;grid-template-columns:1.6fr 1fr 1fr;gap:14px;align-items:center;margin-top:12px;border-radius:12px;padding:12px 14px;background:var(--card2)}
 .crverdict.bull{background:var(--bull-s)}.crverdict.bear{background:var(--bear-s)}.crverdict b{display:block;font-size:20px;font-weight:800;margin-top:2px}
 .biasbar{position:relative;height:6px;border-radius:999px;background:linear-gradient(90deg,var(--bear),var(--dim) 50%,var(--bull));margin-top:6px}.biasbar i{position:absolute;top:-4px;width:4px;height:14px;border-radius:2px;background:var(--txt);transform:translateX(-50%)}
-.crg{grid-template-columns:1fr 1.15fr}.crchart{height:460px}.minichart{height:150px;position:relative;margin-top:4px}
+.crg{grid-template-columns:1fr 1.15fr}.crchart{height:clamp(360px,54vh,560px)}.minichart{height:clamp(120px,20vh,180px);position:relative;margin-top:4px}
 .tip{border-bottom:1px dotted var(--dim);cursor:help}
 ul.reasonsl{list-style:none;padding:0;margin:0;font-size:13px;display:grid;gap:4px}ul.reasonsl b{display:inline-block;min-width:34px}
 .gauge.sm{height:8px;margin:0}
 .setup{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--card2)}.setup.bull{border-left:4px solid var(--bull)}.setup.bear{border-left:4px solid var(--bear)}
 @media (max-width:1100px){.crg{grid-template-columns:1fr}}
-@media (max-width:760px){.crverdict{grid-template-columns:1fr}.crchart{height:360px}.crpick .search{max-width:none}}
+@media (max-width:760px){.crverdict{grid-template-columns:1fr}.crchart{height:clamp(260px,42svh,380px)}.crpick .search{max-width:none}}
 /* ---- Paper trades (DEMO) ---- */
 .pill.demo{background:var(--warn-s);color:var(--warn);font-weight:700;letter-spacing:.02em;white-space:nowrap}
 .callout.demo-c{border-color:var(--warn);background:var(--warn-s)}
@@ -152,7 +152,7 @@ body.sheet-open{overflow:hidden}
   .sheet{border-radius:18px 18px 0 0;max-width:none;padding-bottom:calc(18px + env(safe-area-inset-bottom))}
   .sheet .grab{display:block}
   .dmkv{grid-template-columns:1fr 1fr}
-  .dmchart{height:190px}
+  .dmchart{height:clamp(170px,28svh,240px);touch-action:pan-y}
   .num.xl{font-size:21px}
   .dmtm .btn{width:100%}
 }

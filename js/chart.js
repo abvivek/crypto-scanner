@@ -28,12 +28,22 @@ export function barX(ts, d, t, step) {
 }
 
 export function chartOpts() {
+  const compact = typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches;
   return {
     layout: { background: { type: "solid", color: cssv("--card") }, textColor: cssv("--mut"), fontFamily: "Inter, system-ui, sans-serif" },
     grid: { vertLines: { color: cssv("--line") }, horzLines: { color: cssv("--line") } },
-    rightPriceScale: { borderColor: cssv("--line"), mode: CH.logScale ? 1 : 0 },
-    timeScale: { borderColor: cssv("--line"), timeVisible: true, secondsVisible: false, rightOffset: 8 },
+    rightPriceScale: { borderColor: cssv("--line"), mode: CH.logScale ? 1 : 0, minimumWidth: compact ? 56 : 68 },
+    timeScale: { borderColor: cssv("--line"), timeVisible: true, secondsVisible: false, rightOffset: compact ? 4 : 8, barSpacing: compact ? 7 : 8, minBarSpacing: 2 },
+    handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+    handleScale: { axisPressedMouseMove: true, axisDoubleClickReset: true, mouseWheel: true, pinch: true },
   };
+}
+
+export function setRecentRange(chart, count, el, desktopBars = 130) {
+  if (!chart || !count) return;
+  const compact = typeof window !== "undefined" && window.matchMedia("(max-width: 760px)").matches;
+  const target = compact ? Math.min(72, Math.max(36, Math.floor((el?.clientWidth || 360) / 5))) : desktopBars;
+  chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, count - target), to: count + (compact ? 3 : 5) });
 }
 
 export function bindChartRedraw(chart, el, ac, drawFn) {
