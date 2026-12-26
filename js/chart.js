@@ -75,21 +75,25 @@ export function renderBarHUD(hudEl, bar, c) {
   if (!hudEl || !bar) return;
   const [, o, h, l, cl, qv, tbq] = bar;
   const chg = o ? (cl / o - 1) * 100 : 0, delta = 2 * tbq - qv;
-  const html = `<span class="num">O <b>${px(c, o)}</b> · H <b>${px(c, h)}</b> · L <b>${px(c, l)}</b> · C <b class="${cl >= o ? "up" : "dn"}">${px(c, cl)}</b> <span class="${cls(chg)}">(${pct(chg)})</span></span><span class="num mut">Vol <b>${usd(qv)}</b> · Δ <b class="${cls(delta)}">${usd(delta)}</b></span>`;
+  const html = `<span class="num"><span>O <b>${px(c, o)}</b></span> · <span>H <b>${px(c, h)}</b></span> · <span>L <b>${px(c, l)}</b></span> · <span>C <b class="${cl >= o ? "up" : "dn"}">${px(c, cl)}</b></span> <span class="${cls(chg)}">(${pct(chg)})</span></span><span class="num mut">Vol <b>${usd(qv)}</b> · Δ <b class="${cls(delta)}">${usd(delta)}</b></span>`;
   if (hudEl._h !== html) { hudEl._h = html; hudEl.innerHTML = html; }
 }
 
 export function bindCrosshairHUD(chart, hudEl, getData, getCoin) {
   if (!hudEl) return;
-  const showLast = () => { const d = getData(); if (d && d.length) renderBarHUD(hudEl, d[d.length - 1], getCoin()); };
-  showLast();
+  let selectedTime = null;
+  const update = () => {
+    const d = getData();
+    if (!d?.length) return;
+    const bar = selectedTime === null ? null : findBarByTime(d, selectedTime);
+    renderBarHUD(hudEl, bar || d[d.length - 1], getCoin());
+  };
+  update();
   chart.subscribeCrosshairMove(param => {
-    const d = getData(); if (!d || !d.length) return;
-    if (!param || !param.time || !param.point || param.point.x < 0 || param.point.y < 0) return showLast();
-    const bar = findBarByTime(d, param.time) || d[d.length - 1];
-    renderBarHUD(hudEl, bar, getCoin());
+    selectedTime = param?.point?.x >= 0 && param.point.y >= 0 ? param.time ?? null : null;
+    update();
   });
-  return showLast;
+  return update;
 }
 
 export function drawOBOverlay(cv, el, chart, cs, d, step, zones, plan, c, opts = {}) {
@@ -120,7 +124,7 @@ export function drawOBOverlay(cv, el, chart, cs, d, step, zones, plan, c, opts =
     g.globalAlpha = z.status === "broken" ? 0.25 : 1;
     g.fillStyle = bull ? bullS : bearS; g.fillRect(x1, y1, w, h);
     g.strokeStyle = c1; g.lineWidth = 1; g.setLineDash(z.status === "fresh" ? [] : [5, 4]); g.strokeRect(x1 + .5, y1 + .5, w, h); g.setLineDash([]);
-    if (z.status !== "broken") {
+    if (!opts.compact && z.status !== "broken") {
       g.fillStyle = c1; g.font = "600 11px Inter, system-ui, sans-serif";
       const lbl = `${z.tf ? z.tf + " " : ""}${bull ? "Bull" : "Bear"} OB · ${z.status === "tested" ? "mitigated" : z.status}`;
       g.fillText(lbl, Math.max(4, x1 + 4), bull ? Math.min(ph - 4, y2 + 13) : Math.max(12, y1 - 4));
@@ -141,8 +145,9 @@ export function drawOBOverlay(cv, el, chart, cs, d, step, zones, plan, c, opts =
     for (const [label, v, cc] of lines) {
       const y = cs.priceToCoordinate(v);
       if (y === null || y < 0 || y > ph) continue;
-      g.strokeStyle = cc; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(Math.max(0, pw - 190), y); g.lineTo(pw, y); g.stroke(); g.setLineDash([]);
-      g.fillStyle = cc; g.font = "700 11px Inter, system-ui, sans-serif"; g.fillText(label, Math.max(4, pw - 186), Math.max(12, y - 3));
+      const start = Math.max(0, pw - (opts.compact ? 60 : 190));
+      g.strokeStyle = cc; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(start, y); g.lineTo(pw, y); g.stroke(); g.setLineDash([]);
+      g.fillStyle = cc; g.font = "700 11px Inter, system-ui, sans-serif"; g.fillText(opts.compact ? label.split(" ")[0] : label, start + 4, Math.max(12, y - 3));
     }
   }
   g.restore();
@@ -150,11 +155,11 @@ export function drawOBOverlay(cv, el, chart, cs, d, step, zones, plan, c, opts =
   return drawn;
 }
 
-export function chartToolsHTML(prefix, { struct = false } = {}) {
+export function chartToolsHTML(prefix, { struct = false, fit = true } = {}) {
   return `<div class="chtools">
     <button class="chbtn ${CH.showBroken ? "on" : ""}" data-ch="showBroken" data-chp="${prefix}" title="Toggle faded broken order blocks">Broken OBs</button>
     ${struct ? `<button class="chbtn ${CH.showStruct ? "on" : ""}" data-ch="showStruct" data-chp="${prefix}" title="Toggle BOS / CHoCH & signal markers">Structure & signals</button>` : ""}
     <button class="chbtn ${CH.logScale ? "on" : ""}" data-ch="logScale" data-chp="${prefix}" title="Toggle logarithmic price axis">Log</button>
-    <button class="chbtn" data-chfit="${prefix}" title="Reset chart zoom to latest candles">Fit</button>
+    ${fit ? `<button class="chbtn" data-chfit="${prefix}" title="Reset chart zoom to latest candles">Fit</button>` : ""}
   </div>`;
 }

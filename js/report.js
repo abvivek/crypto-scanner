@@ -6,7 +6,7 @@ import {
 import { spot, fut, mkStream, parseK, spotWS, exInfo, loadTrend, resolveSym } from "./net.js";
 import { riskCheck, riskHTML, trendTag } from "./risk.js";
 import { detail } from "./detail.js";
-import { CH, chartOpts, setRecentRange, bindChartRedraw, bindCrosshairHUD, renderBarHUD, drawOBOverlay, chartToolsHTML } from "./chart.js";
+import { CH, chartOpts, bindChartRedraw, bindCrosshairHUD, drawOBOverlay, chartToolsHTML } from "./chart.js";
 import { buTone } from "./scanner.js";
 
 const TIP = {
@@ -127,7 +127,7 @@ function crStartPolling(sym,g) {
 }
 
 export function crStopStreams() { if (CR.ws) { CR.ws.stop(); CR.ws = null; } for (const t of CR.timers) clearInterval(t); CR.timers = []; }
-export function crStop() { crStopStreams(); CR.gen++; for (const k of Object.keys(CR.charts)) { try { CR.charts[k].chart.remove(); } catch { } } CR.charts = {}; CR.loading = false; if (CR._ro) CR._ro.disconnect(); if (CR._ac) { CR._ac.abort(); CR._ac = null; } }
+export function crStop() { $("#cr-view")?.close?.(); crStopStreams(); CR.gen++; for (const k of Object.keys(CR.charts)) { try { CR.charts[k].chart.remove(); } catch { } } CR.charts = {}; CR.loading = false; if (CR._ro) CR._ro.disconnect(); if (CR._ac) { CR._ac.abort(); CR._ac = null; } }
 function upsertK(arr, row) { if (!arr) return; const L = arr[arr.length - 1]; if (L && L[0] === row[0]) arr[arr.length - 1] = row; else if (!L || row[0] > L[0]) { arr.push(row); if (arr.length > 1500) arr.shift(); } }
 
 export function reportStreamNames(sym) {
@@ -258,15 +258,32 @@ export function renderReport() {
   if (CR.loading || !CR.k["5m"]) { $("#cr-top").innerHTML = ""; $("#cr-body").innerHTML = `<div class="card" style="margin-top:14px"><div class="loading"><div class="spin"></div>Loading ${esc(baseOf(CR.sym))} from Binance…</div></div>`; return; }
   $("#cr-body").innerHTML = `
   <div class="grid crg" style="margin-top:14px"><div class="card" id="cr-sit"></div><div class="card" id="cr-flow"></div></div>
-  <div class="card" style="margin-top:14px"><h3>Chart <span class="r"><span class="seg" id="cr-tfseg">${CR_TFS.map(t => `<button data-crtf="${t}" class="${CR.tf === t ? "on" : ""}">${t}</button>`).join("")}</span></span></h3>
-    <div class="chartwrap crchart"><div id="cr-chart" style="position:absolute;inset:0"></div><div class="chud" id="cr-hud"></div><canvas id="cr-ovl" style="position:absolute;inset:0;pointer-events:none;z-index:2"></canvas></div>
-    ${chartToolsHTML("cr", { struct: true })}
+  <div class="card cr-chart-card" style="margin-top:14px">
+    <div id="cr-home">
+      <div id="cr-stage">
+        <div class="cr-bar">
+          <h3 title="${esc(CR.sym)}">${esc(baseOf(CR.sym))} chart</h3>
+          <div class="seg" id="cr-tfseg" role="group" aria-label="Chart timeframe">${CR_TFS.map(t => `<button data-crtf="${t}" aria-pressed="${CR.tf === t}" class="${CR.tf === t ? "on" : ""}">${t}</button>`).join("")}</div>
+          <div class="cr-actions">
+            <button class="chbtn" data-crzoom="out" aria-label="Zoom out">−</button>
+            <button class="chbtn" data-crzoom="in" aria-label="Zoom in">+</button>
+            <button class="chbtn" data-chfit="cr" title="Reset zoom to latest candles">Fit</button>
+            <button class="chbtn on" id="cr-expand" aria-haspopup="dialog" aria-controls="cr-view">Expand</button>
+          </div>
+        </div>
+        <div class="chud" id="cr-hud"></div>
+        <div class="chartwrap crchart"><div id="cr-chart" style="position:absolute;inset:0"></div><canvas id="cr-ovl" style="position:absolute;inset:0;pointer-events:none;z-index:2"></canvas></div>
+      </div>
+      <dialog id="cr-view" aria-label="${esc(CR.sym)} price chart"></dialog>
+    </div>
+    ${chartToolsHTML("cr", { struct: true, fit: false })}
     <div class="legend"><span><i style="background:var(--bull-s);border:1px solid var(--bull)"></i>Bullish OB</span><span><i style="background:var(--bear-s);border:1px solid var(--bear)"></i>Bearish OB</span><span><i style="background:var(--acc);height:3px"></i>Session VWAP</span><span><i style="background:var(--warn);height:3px"></i>SMA 50 (this timeframe)</span><span><i style="background:var(--bull);height:2px"></i>Support</span><span><i style="background:var(--bear);height:2px"></i>Resistance</span><span>Volume bars · times ${tzLbl()}</span></div>
     <div class="grid g2" style="margin-top:12px"><div><div class="lbl">${tip("Cumulative buy − sell delta, 5m, last 24h", "delta")}</div><div class="minichart" id="cr-cd"></div></div><div><div class="lbl">${tip("Open interest, 5m, last 24h", "oi")}</div><div class="minichart" id="cr-oi"></div><div class="note" id="cr-oinote"></div></div></div></div>
   <div class="grid g2" style="margin-top:14px"><div class="card" id="cr-liq"></div><div class="card" id="cr-form"></div></div>
   <div class="card" style="margin-top:14px" id="cr-setup"></div>
   <div class="card" style="margin-top:14px" id="cr-extra"></div>
   <p class="note" style="margin-top:12px">Educational, not financial advice. Signals only; nothing here places a trade. Stop clusters and liquidity levels are estimates from price structure, not real stop orders.</p>`;
+  bindReportView();
   CR.last = {}; crDrawChart(false); crRefresh();
 }
 function setHTML(id, html) { if (CR.last[id] === html) return; CR.last[id] = html; const e = $("#" + id); if (e) e.innerHTML = html; }
@@ -334,9 +351,49 @@ export function crRefresh() {
 
 /* ---------- charts ---------- */
 function crChartData() { return CR.k[CR.tf] || []; }
+// Move the same chart into the top layer so its zoom and live feed survive expansion.
+function bindReportView() {
+  const home = $("#cr-home"), stage = $("#cr-stage"), view = $("#cr-view"), button = $("#cr-expand");
+  if (!view.showModal) { button.hidden = true; return; }
+  button.onclick = () => {
+    if (view.open) { view.close(); return; }
+    home.style.height = home.offsetHeight + "px";
+    view.append(stage);
+    button.textContent = "Close";
+    view.showModal();
+    button.focus({ preventScroll: true });
+  };
+  view.onclose = () => {
+    home.prepend(stage);
+    home.style.height = "";
+    button.textContent = "Expand";
+    button.focus({ preventScroll: true });
+  };
+}
+
+export function reportRange(count, width) {
+  // Reserve the price axis and leave room to the right of the newest candle.
+  const narrow = width <= 900;
+  const bars = narrow ? Math.max(20, Math.floor((width - 68) / 9)) : 160;
+  return { from: Math.max(0, count - bars), to: count + (narrow ? 2 : 5) };
+}
+
+export function crZoomChart(direction) {
+  const chart = CR.charts.main?.chart, count = crChartData().length;
+  const scale = chart?.timeScale(), range = scale?.getVisibleLogicalRange();
+  if (!range || !count) return;
+  const span = range.to - range.from;
+  const next = direction === "in" ? Math.max(10, span * 0.75) : Math.min(count + 6, span / 0.75);
+  if (direction === "in" ? next >= span : next <= span) return;
+  // Keep the rightmost visible candle in place, including when browsing history.
+  const to = Math.min(count + Math.min(5, next * 0.2), Math.max(range.to, next - 1));
+  scale.setVisibleLogicalRange({ from: to - next, to });
+  requestAnimationFrame(crOverlay);
+}
+
 export function crFitChart() {
   const M = CR.charts.main, d = crChartData(); if (!M || !d.length) return;
-  setRecentRange(M.chart, d.length, $("#cr-chart"), 160);
+  M.chart.timeScale().setVisibleLogicalRange(reportRange(d.length, $("#cr-chart").clientWidth));
   M.chart.priceScale("right").applyOptions({ autoScale: true });
   requestAnimationFrame(crOverlay);
 }
@@ -351,13 +408,13 @@ export function crDrawChart(keepRange) {
   const sm = chart.addLineSeries({ color: cssv("--warn"), lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat: pf });
   const vol = chart.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false, priceLineVisible: false });
   chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } }); cs.priceScale().applyOptions({ scaleMargins: { top: 0.06, bottom: 0.2 } });
-  CR.charts.main = { chart, cs, vw, sm, vol, lines: [] };
+  CR.charts.main = { chart, cs, vw, sm, vol, lines: [], compact: el.clientWidth < 540 };
   crSetMainData();
-  const n = d.length; if (range) chart.timeScale().setVisibleLogicalRange(range); else setRecentRange(chart, n, el, 160);
+  chart.timeScale().setVisibleLogicalRange(range || reportRange(d.length, el.clientWidth));
   if (CR._ro) CR._ro.disconnect();
   if (CR._ac) CR._ac.abort(); CR._ac = new AbortController();
   CR._ro = bindChartRedraw(chart, el, CR._ac, crOverlay);
-  bindCrosshairHUD(chart, $("#cr-hud"), crChartData, () => coinMeta(CR.sym));
+  CR.charts.main.updateHUD = bindCrosshairHUD(chart, $("#cr-hud"), crChartData, () => coinMeta(CR.sym));
   setTimeout(crOverlay, 100); setTimeout(crOverlay, 500);
   CR._srAt = undefined;
 }
@@ -369,12 +426,12 @@ export function crUpdateMarkers() {
   const first = d[Math.max(0, d.length - 500)][0];
   const st = structureOf(closed).ev.filter(e => e.t >= first).slice(-8).map(e => ({
     time: (e.t + tzOff(e.t)) / 1000, position: e.side === "bull" ? "aboveBar" : "belowBar",
-    color: cssv(e.side === "bull" ? "--bull" : "--bear"), shape: "circle", text: e.type
+    color: cssv(e.side === "bull" ? "--bull" : "--bear"), shape: "circle", text: M.compact ? "" : e.type
   }));
   const a = OB.atr(closed), obs = closed.length > 60 ? OB.findOrderBlocks(closed, a) : [];
   const sigs = OB.entrySignals(closed, a, OB.sessionVwap(closed), OB.dayOpen(closed), obs).filter(s => s.t >= first).slice(-10).map(s => ({
     time: (s.t + tzOff(s.t)) / 1000, position: s.side === "bull" ? "belowBar" : "aboveBar",
-    color: cssv(s.side === "bull" ? "--bull" : "--bear"), shape: s.side === "bull" ? "arrowUp" : "arrowDown", text: s.side === "bull" ? "OB Long" : "OB Short"
+    color: cssv(s.side === "bull" ? "--bull" : "--bear"), shape: s.side === "bull" ? "arrowUp" : "arrowDown", text: M.compact ? "" : s.side === "bull" ? "OB Long" : "OB Short"
   }));
   M.cs.setMarkers([...st, ...sigs].sort((x, y) => x.time - y.time));
 }
@@ -396,21 +453,28 @@ function crChartTick(row, closed) {
     M.vol.update({ time: T, value: row[5], color: row[4] >= row[1] ? "rgba(34,197,94,.45)" : "rgba(244,63,94,.45)" });
     if (["5m", "15m", "1h"].includes(CR.tf)) { const d = crChartData(); if (d.length) { const v = OB.sessionVwap(d); M.vw.update({ time: T, value: v[v.length - 1] }); } }
   } catch { }
-  renderBarHUD($("#cr-hud"), row, coinMeta(CR.sym));
+  M.updateHUD?.();
   if (closed) crSetMainData();
   crOverlay();
 }
 function crPriceLines(A) {
   const M = CR.charts.main; if (!M) return; for (const l of M.lines) try { M.cs.removePriceLine(l); } catch { } M.lines = [];
-  for (const x of A.res) M.lines.push(M.cs.createPriceLine({ price: x.px, color: cssv("--bear"), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: x.label }));
-  for (const x of A.sup) M.lines.push(M.cs.createPriceLine({ price: x.px, color: cssv("--bull"), lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: x.label }));
+  for (const x of A.res) M.lines.push(M.cs.createPriceLine({ price: x.px, color: cssv("--bear"), lineWidth: 1, lineStyle: 2, axisLabelVisible: !M.compact, title: M.compact ? "" : x.label }));
+  for (const x of A.sup) M.lines.push(M.cs.createPriceLine({ price: x.px, color: cssv("--bull"), lineWidth: 1, lineStyle: 2, axisLabelVisible: !M.compact, title: M.compact ? "" : x.label }));
 }
 export function crOverlay() {
   const M = CR.charts.main, d = crChartData(); if (!M || !d.length) return;
   const setups = CR.A && CR.A.setups;
   const s = setups && (setups.find(x => x.tf === CR.tf) || setups[0]);
   const plan = s ? { ...s.p, side: s.side } : null;
-  drawOBOverlay($("#cr-ovl"), $("#cr-chart"), M.chart, M.cs, d, TFMS2[CR.tf], CR.zonesTF, plan, coinMeta(CR.sym), { showBroken: CH.showBroken });
+  const el = $("#cr-chart"); if (!el) return;
+  const compact = el.clientWidth < 540;
+  if (M.compact !== compact) {
+    M.compact = compact;
+    crUpdateMarkers();
+    if (CR.A) crPriceLines(CR.A);
+  }
+  drawOBOverlay($("#cr-ovl"), el, M.chart, M.cs, d, TFMS2[CR.tf], CR.zonesTF, plan, coinMeta(CR.sym), { showBroken: CH.showBroken, compact });
 }
 function crMini(id, data, color) {
   const el = $("#" + id); if (!el) return; let m = CR.charts[id];
