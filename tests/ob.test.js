@@ -51,6 +51,13 @@ test("findOrderBlocks, obStatus, and entrySignals detect bullish OB & confirmati
   assert.equal(touch, 40);
   const sigs = entrySignals(c, a, sessionVwap(c), dayOpen(c), obs);
   assert.ok(sigs.some(s => s.side === "bull" && s.m === 41));
+
+  const live = [t0 + c.length * 300000, 104, 114, 103, 105, 1000, 600];
+  const options = { targetR: 2, checkLive: true };
+  assert.equal(evaluate(c, "bull", live, options).plan, null);
+  assert.equal(evaluate(c, "bull", live).plan.src, "signal");
+  assert.equal(evaluate(c, "bull", [...live.slice(0,2),105,97,104,1000,600], options).plan, null);
+  assert.notEqual(evaluate([...c, live], "bull", null, options).plan?.src, "signal");
 });
 
 test("evaluate on 1h retains order blocks older than 24h within 12 days", () => {

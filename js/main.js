@@ -7,7 +7,7 @@ import { renderTrend, renderRisk, renderRiskList } from "./risk.js";
 import { detail, getDetWS } from "./detail.js";
 import { evalCoin, recompute, render, renderBacktest, renderAbout, liqDirty, clearLiqDirty, switchScanTf, testWebhook } from "./scanner.js";
 import { renderTM, runTM, openTM, syncTMMode } from "./tm.js";
-import { renderReportTab, openCR, crGo, crStop, crSelectTimeframe, crDrawChart, crSetMainData, crRefresh, crOverlay, crFitChart, crZoomChart, crUpdateMarkers } from "./report.js";
+import { renderReportTab, openCR, crGo, crStop, crSelectMode, crWatchLevels, crSelectTimeframe, crDrawChart, crSetMainData, crRefresh, crOverlay, crFitChart, crZoomChart, crUpdateMarkers } from "./report.js";
 import { openDemo, dmStart, dmRenderSheet, dmSheetSym, dmFinish, dmCanEditStop, initializeDemoRates, dmRetryFunding, dmCatchUp, dmSync, dmTick, dmFunding, dmCSV, renderDemo, getDmSheet, setDmSheet, getDmStream, dmFitChart, dmChartLines } from "./demo.js";
 import { CH, toggleCH } from "./chart.js";
 
@@ -92,15 +92,11 @@ function wire() {
     if (e.target.id === "cr-go") { e.preventDefault(); crGo(); return; }
     const zoom = e.target.closest("[data-crzoom]");
     if (zoom) { crZoomChart(zoom.dataset.crzoom); return; }
+    const mode = e.target.closest("[data-crmode]");
+    if (mode) { crSelectMode(mode.dataset.crmode); return; }
+    if (e.target.closest("#cr-watch")) { crWatchLevels(); return; }
     const crtf = e.target.closest("[data-crtf]");
-    if (crtf) {
-      e.preventDefault();
-      if (crSelectTimeframe(crtf.dataset.crtf)) for (const x of document.querySelectorAll("[data-crtf]")) {
-        x.classList.toggle("on", x === crtf);
-        x.setAttribute("aria-pressed", String(x === crtf));
-      }
-      return;
-    }
+    if (crtf) { crSelectTimeframe(crtf.dataset.crtf); return; }
     const crtm = e.target.closest("[data-crtm]");
     if (crtm && CR.A) { e.stopPropagation(); e.preventDefault(); const s = CR.A.setups[+crtm.dataset.crtm]; if (!s) return; const f = TM.f; Object.assign(f, { sym: CR.sym, tf: s.tf, side: s.side, mode: "ob", N: TF_N[s.tf], trendF: "all", rr: +RK.tgt || 2, n: 5000, entry: +s.p.entry.toPrecision(8), stop: +s.p.stop.toPrecision(8), target: +s.t2.toPrecision(8) }); TM.from = s.p.src; crStop(); CR.loadedSym = null; setTab("tm"); window.scrollTo(0, 0); runTM(); return; }
 

@@ -166,7 +166,15 @@ export function evaluate(c, want, live, opts) {
   const feeRate = (opts && opts.feeRate) ?? (_env.feeRate ? _env.feeRate() : 0.002);
   const mkPlan = (entry, stop, src) => { const r = Math.abs(entry - stop); return { entry, stop, risk: r, riskPct: r / entry * 100, t2: bull ? entry + 2 * r : entry - 2 * r, t46: bull ? entry + 4.6 * r : entry - 4.6 * r, feeR: feeRate * entry / r, src }; };
   if (lastSig) {
-    const ts = tradeState(c, lastSig, 4.6);
+    const targetR = opts?.targetR ?? 4.6;
+    const ts = tradeState(c, lastSig, targetR);
+    if (opts?.checkLive && live && ts.open) {
+      const target = lastSig.entry + (bull ? 1 : -1) * targetR * lastSig.risk;
+      if (bull ? live[3] <= lastSig.stop || live[2] >= target : live[2] >= lastSig.stop || live[3] <= target) {
+        res.detail = "The current candle reached the stop or target.";
+        return res;
+      }
+    }
     if (lastSig.m === i) {
       res.state = `Confirmed ${label} reversal`; res.tone = bull ? "bull" : "bear"; res.confirmedNow = lastSig;
       res.detail = `The last closed candle confirmed a ${bull ? "long" : "short"} off the zone ${fmt(lastSig.bot)}–${fmt(lastSig.top)}, on the right side of VWAP and the day open.`;
@@ -177,7 +185,7 @@ export function evaluate(c, want, live, opts) {
       res.plan = mkPlan(lastSig.entry, lastSig.stop, "signal");
       if (pin) { res.state = "Pin-bar exit warning"; res.tone = "warn"; res.pinWarn = true; res.detail = `A ${bull ? "bearish" : "bullish"} pin bar just closed while the ${bull ? "long" : "short"} from ${hm(lastSig.t)} is in profit: the reel's exit cue.`; return res; }
       res.state = `Active ${bull ? "long" : "short"} setup`; res.tone = bull ? "bull" : "bear";
-      res.detail = `Signal from ${hm(lastSig.t)} ${tzLabel()} is still open (stop and 4.6R target not hit).`; return res;
+      res.detail = `Signal from ${hm(lastSig.t)} ${tzLabel()} is still open (stop and ${targetR}R target not hit).`; return res;
     }
   }
   const live_ = zones.filter(z => z.side === want && z.status !== "broken");

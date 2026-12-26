@@ -55,10 +55,15 @@ export const SECTOR_OF = {};
 for (const [k, v] of Object.entries(SECTORS)) for (const b of v.split(" ")) if (!SECTOR_OF[b]) SECTOR_OF[b] = k;
 export const SECTOR_ORDER = ["L1", "L2", "DeFi", "AI", "Meme", "Exchange", "Gaming", "Payments", "Other"];
 
-export const TFMS = { "5m": 300000, "15m": 900000, "1h": 3600000, "4h": 14400000 };
-export const TF_N = { "5m": 288, "15m": 96, "1h": 48, "4h": 42 };
-export const CR_TFS = ["5m", "15m", "1h", "4h", "1d"];
-export const TFMS2 = { "5m": 300000, "15m": 900000, "1h": 3600000, "4h": 14400000, "1d": DAY };
+export const TFMS = { "1m": 60000, "5m": 300000, "15m": 900000, "1h": 3600000, "4h": 14400000, "1d": DAY };
+export const TF_N = { "1m": 240, "5m": 288, "15m": 96, "1h": 48, "4h": 42, "1d": 30 };
+export const CR_TFS = Object.keys(TFMS);
+export const TFMS2 = TFMS;
+export const REPORT_MODES = {
+  Scalping: { frames: ["1m", "5m", "15m"], start: "1m", oi: 15 },
+  Intraday: { frames: ["5m", "15m", "1h", "4h"], start: "5m", oi: 60 },
+  Swing: { frames: ["1h", "4h", "1d"], start: "1h", oi: 240 }
+};
 
 export const S = {
   coins: new Map(), uni: [], fut: new Set(), info: new Map(), tab: "scanner",
@@ -117,7 +122,10 @@ export const FUND = new Map();
 export const FINT = new Map();
 export const XI = new Map();
 export const TREND = { on: null, close: null, sma: null, day: null, hist: new Map() };
-export const CR = { sym: LS.get("crSym", "BTCUSDT"), tf: LS.get("crTf", "1h"), gen: 0, k: {}, btc: {}, depth: null, book: null, tape: [], fut: null, t24: null, rank: null, nUsdt: 0, ws: null, timers: [], charts: {}, last: {}, asOf: 0, loading: false, err: null, rankAt: 0, allT: null, _ac: null };
+const savedMode = LS.get("crMode", "Intraday");
+const reportMode = Object.hasOwn(REPORT_MODES, savedMode) ? savedMode : "Intraday";
+const savedFrame = LS.get("crTf", null);
+export const CR = { mode: reportMode, sym: LS.get("crSym", "BTCUSDT"), tf: CR_TFS.includes(savedFrame) ? savedFrame : REPORT_MODES[reportMode].start, gen: 0, k: {}, btc: {}, depth: null, book: null, tape: [], fut: null, t24: null, rank: null, nUsdt: 0, ws: null, timers: [], charts: {}, last: {}, asOf: 0, loading: false, err: null, rankAt: 0, allT: null, _ac: null };
 export const TM = { f: Object.assign({ sym: "BTCUSDT", tf: "5m", side: "bull", mode: "ob", rr: 2, n: 5000, N: 288, stopPct: 0.5, tgtPct: 1, noOverlap: true, trendF: "all", deltaConfirm: false, emaAlign: false, minStopPct: 0, entry: "", stop: "", target: "" }, LS.get("tm", {})), res: null, busy: false, from: null };
 
 export const DM_DEF = { start: 200, open: [], closed: [], be: false, pin: true, partial: false, seq: 1 };
