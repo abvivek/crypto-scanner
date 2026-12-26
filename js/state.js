@@ -5,7 +5,7 @@ const hasDoc = typeof document !== "undefined";
 const hasLS = typeof localStorage !== "undefined";
 
 export const $ = (s, el = hasDoc ? document : null) => (el ? el.querySelector(s) : null);
-export const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+export const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 export const UNIVERSE_N = 50;
 export const TOP = 20;
@@ -62,11 +62,11 @@ export const TFMS2 = { "5m": 300000, "15m": 900000, "1h": 3600000, "4h": 1440000
 
 export const S = {
   coins: new Map(), uni: [], fut: new Set(), info: new Map(), tab: "scanner",
-  filter: LS.get("filter", "all"), sort: LS.get("sort", "score"), q: "", scanTf: LS.get("scanTf", "5m"),
+  filter: LS.get("filter", "all"), sort: LS.get("sort", "score"), q: "", scanTf: ["5m", "15m", "1h"].includes(LS.get("scanTf", "5m")) ? LS.get("scanTf", "5m") : "5m",
   watch: new Set(LS.get("watch", [])), theme: LS.get("theme", "dark"),
   notify: LS.get("notify", false), sound: LS.get("sound", false), logInfo: LS.get("logInfo", true),
   alertTradeable: LS.get("alertTradeable", false),
-  webhook: Object.assign({ url: "", tgToken: "", tgChat: "" }, LS.get("webhook", {})),
+  webhook: { url: "", tgToken: "", tgChat: "" },
   log: LS.get("log", []), liq: [],
   conn: { spot: "wait", fut: "wait", rest: "wait", detail: "off" },
   lastMsg: 0, lastUpd: 0, ready: false, sel: null, tf: "5m",
@@ -74,6 +74,8 @@ export const S = {
   rows: null, bull: [], bear: [], sectors: [], N: 0,
 };
 if (hasDoc) document.documentElement.dataset.theme = S.theme;
+// Webhook URLs and bot tokens are credentials. Do not persist them across reloads.
+if (hasLS) { try { localStorage.removeItem("obs.webhook"); } catch { } }
 
 /* ---------------- formatting ---------------- */
 export const tzNow = () => new Date(Date.now() + tzOff()).toISOString().slice(11, 19);
@@ -104,8 +106,12 @@ export const RK = (() => {
   }
   return Object.assign({}, RISK_DEF, shared, LS.get(RISK_KEY, {}));
 })();
-if (RK.pnlDay !== tzDay()) { RK.todayPnl = 0; RK.pnlDay = tzDay(); }
 export const saveRisk = () => LS.set(RISK_KEY, RK);
+export function rollRiskDay(day = tzDay()) {
+  if (RK.pnlDay === day) return false;
+  RK.todayPnl = 0; RK.pnlDay = day; saveRisk(); return true;
+}
+rollRiskDay();
 
 export const FUND = new Map();
 export const FINT = new Map();
@@ -120,7 +126,7 @@ export const DM = Object.assign({}, DM_DEF, LS.get(DM_KEY, null) || (FUTM ? LS.g
 export const dmSave = () => LS.set(DM_KEY, { start: DM.start, open: DM.open, closed: DM.closed, be: DM.be, pin: DM.pin, partial: DM.partial, seq: DM.seq });
 
 export const DEMO_TAG = `<span class="pill demo" title="Paper trade: simulated in this browser only. Nothing is sent to Binance.">DEMO · no real money</span>`;
-export const demoBtn = (sym, side, p, src, cls2) => `<button class="tmbtn demob ${cls2 || ""}" data-demo="${sym}" data-side="${side || "bull"}"${p ? ` data-entry="${p.entry}" data-stop="${p.stop}"` : ""} data-src="${esc(src || "")}" title="Paper-trade this (DEMO, no real money)">▶ Demo</button>`;
+export const demoBtn = (sym, side, p, src, cls2) => `<button class="tmbtn demob ${esc(cls2 || "")}" data-demo="${esc(sym)}" data-side="${side === "bear" ? "bear" : "bull"}"${p ? ` data-entry="${esc(p.entry)}" data-stop="${esc(p.stop)}"` : ""} data-src="${esc(src || "")}" title="Paper-trade this (DEMO, no real money)">▶ Demo</button>`;
 
 let actx = null;
 export function beep() {

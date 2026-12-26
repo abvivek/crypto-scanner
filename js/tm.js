@@ -22,24 +22,37 @@ export function simTrade(c, i, dir, entry, stop, tgt, N, cost) {
 }
 
 export function runReplay(c, cfg) {
-  const dir = cfg.side === "bull" ? 1 : -1, cost = cfg.rates || { fee: cfg.fee / 100, slip: cfg.slip / 100 }, trades = []; let open = 0, skipped = 0, found = 0;
+  const dir = cfg.side === "bull" ? 1 : -1, cost = cfg.rates || { fee: cfg.fee / 100, slip: cfg.slip / 100 };
+  const candidates = [];
   if (cfg.mode === "ob") {
-    const a = OB.atr(c), vw = OB.sessionVwap(c), dop = OB.dayOpen(c), obs = OB.findOrderBlocks(c, a);
-    const sigs = OB.entrySignals(c, a, vw, dop, obs, { deltaConfirm: cfg.deltaConfirm, emaAlign: cfg.emaAlign, minStopPct: cfg.minStopPct }).filter(s => s.side === cfg.side); found = sigs.length; let busy = -1;
-    for (const s of sigs) {
-      if (cfg.noOverlap && s.m <= busy) { skipped++; continue; }
-      const tg = s.entry + dir * cfg.rr * s.risk, r = simTrade(c, s.m, dir, s.entry, s.stop, tg, cfg.N, cost);
-      if (!r) { open++; continue; } busy = s.m + r.hold; trades.push({ ...r, t: s.t, entry: s.entry, stop: s.stop, tgt: tg, trend: trendAt(s.t) });
-    }
+    const a = OB.atr(c), vw = OB.sessionVwap(c), dop = OB.dayOpen(c), obs = OB.findOrderBlocks(c,a);
+    for (const s of OB.entrySignals(c,a,vw,dop,obs,{ deltaConfirm: cfg.deltaConfirm, emaAlign: cfg.emaAlign, minStopPct: cfg.minStopPct }).filter(s=>s.side===cfg.side))
+      candidates.push({ i:s.m, t:s.t, entry:s.entry, stop:s.stop, tgt:s.entry+dir*cfg.rr*s.risk });
   } else {
-    for (let i = 60; i < c.length; i++) {
-      const e = c[i][4], st = e * (1 - dir * cfg.stopPct / 100), tg = e * (1 + dir * cfg.tgtPct / 100); found++;
-      const r = simTrade(c, i, dir, e, st, tg, cfg.N, cost); if (!r) { open++; break; }
-      trades.push({ ...r, t: c[i][0], entry: e, stop: st, tgt: tg, trend: trendAt(c[i][0]) }); i += r.hold - 1;
+    for (let i=60; i<c.length; i++) {
+      const e = c[i][4];
+      candidates.push({i,t:c[i][0],entry:e,stop:e*(1-dir*cfg.stopPct/100),tgt:e*(1+dir*cfg.tgtPct/100)});
     }
   }
-  let tr = trades; if (cfg.trendF === "on") tr = trades.filter(x => x.trend === true); else if (cfg.trendF === "off") tr = trades.filter(x => x.trend === false);
-  return { trades: tr, all: trades, found, open, skipped };
+  const step = TFMS[cfg.tf] || (c.length > 1 ? c[1][0]-c[0][0] : 0);
+  const simulate = filter => {
+    const trades = []; let open=0, skipped=0, found=0, busy=-1;
+    for (const s of candidates) {
+      const trend = trendAt(s.t + step);
+      if ((filter==="on" && trend!==true) || (filter==="off" && trend!==false)) continue;
+      found++;
+      if (cfg.noOverlap !== false && s.i<=busy) { skipped++; continue; }
+      if (![s.entry,s.stop,s.tgt].every(x=>Number.isFinite(x)&&x>0) || (s.entry-s.stop)*dir<=0 || (s.tgt-s.entry)*dir<=0) continue;
+      const r=simTrade(c,s.i,dir,s.entry,s.stop,s.tgt,cfg.N,cost);
+      if (!r) { open++; busy=c.length-1; continue; }
+      // A baseline may enter again at the exit candle's close.
+      busy=s.i+r.hold-(cfg.mode==="fixed" ? 1 : 0);
+      trades.push({...r, t:s.t, entry:s.entry, stop:s.stop, tgt:s.tgt, trend});
+    }
+    return {trades,found,open,skipped};
+  };
+  const selected=simulate(cfg.trendF || "all");
+  return {...selected, all: cfg.trendF && cfg.trendF!=="all" ? simulate("all").trades : selected.trades};
 }
 
 export function tmStats(tr) {
@@ -108,7 +121,7 @@ function tmForm() {
   const f = TM.f, opts = S.info.size ? [...S.info.keys()].sort() : [...new Set([...S.uni, f.sym])];
   return `<div class="card"><h3>⏱ Time Machine <span class="r mut">replays this setup on the coin's own past candles</span></h3>
   <div class="form">
-    <label>Coin<input id="tm-sym" list="tm-list" value="${esc(baseOf(f.sym))}" autocomplete="off"><datalist id="tm-list">${opts.map(s => `<option value="${baseOf(s)}">`).join("")}</datalist></label>
+    <label>Coin<input id="tm-sym" list="tm-list" value="${esc(baseOf(f.sym))}" autocomplete="off"><datalist id="tm-list">${opts.map(s => `<option value="${esc(baseOf(s))}">`).join("")}</datalist></label>
     <label>Timeframe<select id="tm-tf">${Object.keys(TFMS).map(t => `<option ${t === f.tf ? "selected" : ""}>${t}</option>`).join("")}</select></label>
     <label>Side<select id="tm-side"><option value="bull" ${f.side === "bull" ? "selected" : ""}>Long (bullish)</option><option value="bear" ${f.side === "bear" ? "selected" : ""}>Short (bearish)</option></select></label>
     <label>Setup<select id="tm-mode"><option value="ob" ${f.mode === "ob" ? "selected" : ""}>Order-block signal (dashboard rules)</option><option value="fixed" ${f.mode === "fixed" ? "selected" : ""}>Same % stop/target, any candle (baseline)</option></select></label>
@@ -132,12 +145,13 @@ function tmForm() {
 export function readTM() {
   const v = id => $("#" + id) ? $("#" + id).value : null, f = TM.f;
   const raw = (v("tm-sym") || "BTC").trim().toUpperCase().replace(/[\/ ]/g, "").replace(/USDT$/, "");
-  f.sym = resolveSym(raw) || (raw + "USDT");
-  f.tf = v("tm-tf"); f.side = v("tm-side"); f.mode = v("tm-mode"); f.n = +v("tm-n"); f.N = Math.max(5, +v("tm-N") || TF_N[f.tf]); f.rr = Math.max(0.3, +v("tm-rr") || 2);
+  const sym = resolveSym(raw); if (!sym) throw new Error("Enter a valid Binance symbol."); f.sym = sym;
+  f.tf = v("tm-tf"); f.side = v("tm-side"); f.mode = v("tm-mode"); f.n = +v("tm-n"); f.N = Math.max(5, Math.min(2000, Math.floor(+v("tm-N") || TF_N[f.tf]))); f.rr = Math.max(0.3, +v("tm-rr") || 2);
   f.stopPct = Math.max(0.02, +v("tm-sp") || 0.5); f.tgtPct = Math.max(0.02, +v("tm-tp") || 1); f.trendF = v("tm-tr"); f.noOverlap = $("#tm-ov").checked;
   f.deltaConfirm = !!$("#tm-delta")?.checked; f.emaAlign = !!$("#tm-ema")?.checked; f.minStopPct = Math.max(0, +v("tm-minstop") || 0);
   f.entry = v("tm-e"); f.stop = v("tm-s"); f.target = v("tm-t");
   const e = +f.entry, s = +f.stop, t = +f.target;
+  if ([f.entry,f.stop,f.target].some(x=>x!=="") && !([e,s,t].every(x=>Number.isFinite(x)&&x>0) && (t-e)*(e-s)>0)) throw new Error("Manual levels must include positive entry, stop and target on the correct sides.");
   if (e > 0 && s > 0 && t > 0 && (t - e) * (e - s) > 0) { f.side = t > e ? "bull" : "bear"; f.rr = +(Math.abs(t - e) / Math.abs(e - s)).toFixed(2); f.stopPct = +(Math.abs(e - s) / e * 100).toFixed(3); f.tgtPct = +(Math.abs(t - e) / e * 100).toFixed(3); }
   LS.set("tm", f);
 }
@@ -155,8 +169,8 @@ export function syncTMMode() {
 }
 
 export async function runTM() {
-  if (TM.busy) return; readTM(); const f = { ...TM.f }; TM.busy = true; renderTM();
-  $("#tm-out").innerHTML = `<div class="card" style="margin-top:14px"><div class="loading"><div class="spin"></div>Downloading ${f.n} ${f.tf} candles for ${baseOf(f.sym)} from Binance…</div></div>`;
+  if (TM.busy) return; try { readTM(); } catch (e) { $("#tm-out").textContent = e.message; return; } const f = { ...TM.f }; TM.busy = true; renderTM();
+  $("#tm-out").innerHTML = `<div class="card" style="margin-top:14px"><div class="loading"><div class="spin"></div>Downloading ${f.n} ${f.tf} candles for ${esc(baseOf(f.sym))} from Binance…</div></div>`;
   try {
     if (!TREND.hist.size) await loadTrend();
     const [k, [info]] = await Promise.all([fetchHist(f.sym, f.tf, f.n), exInfo([f.sym]).catch(() => [null])]);
@@ -182,11 +196,11 @@ function tmResultHTML() {
   const r = TM.res, f = r.f, st = r.st, c = r.coin, rr = f.mode === "ob" ? f.rr : +(f.tgtPct / f.stopPct).toFixed(2);
   const setup = f.mode === "ob" ? `${f.side === "bull" ? "long" : "short"} order-block signal, target ${f.rr}R` : `${f.side === "bull" ? "long" : "short"} from any candle, stop ${f.stopPct}% / target ${f.tgtPct}%`;
   const span = `${dmh(r.k.from)} → ${dmh(r.k.to)} ${tzLbl()}`;
-  const banner = `<div class="card dmtm" style="margin-top:14px"><div><b>Want to watch it live?</b> <span class="mut">Start a paper trade of this ${f.side === "bull" ? "long" : "short"} on ${baseOf(f.sym)} now.</span> ${DEMO_TAG}</div><button class="btn demo-btn" data-tmdemo="1">▶ Demo entry</button></div>`;
-  if (!st.n) return banner + `<div class="card" style="margin-top:14px"><h3>${baseOf(f.sym)} · ${f.tf} · ${setup}</h3><div class="callout w"><b>No past occurrences.</b> The ${r.k.n} candles (${span}) had ${r.rp.found} matching setups${r.rp.open ? `, ${r.rp.open} still open` : ""}${f.trendF !== "all" ? " after the BTC trend filter" : ""}. Try a longer history or a higher timeframe.</div></div>`;
+  const banner = `<div class="card dmtm" style="margin-top:14px"><div><b>Want to watch it live?</b> <span class="mut">Start a paper trade of this ${f.side === "bull" ? "long" : "short"} on ${esc(baseOf(f.sym))} now.</span> ${DEMO_TAG}</div><button class="btn demo-btn" data-tmdemo="1">▶ Demo entry</button></div>`;
+  if (!st.n) return banner + `<div class="card" style="margin-top:14px"><h3>${esc(baseOf(f.sym))} · ${f.tf} · ${setup}</h3><div class="callout w"><b>No past occurrences.</b> The ${r.k.n} candles (${span}) had ${r.rp.found} matching setups${r.rp.open ? `, ${r.rp.open} still open` : ""}${f.trendF !== "all" ? " after the BTC trend filter" : ""}. Try a longer history or a higher timeframe.</div></div>`;
   const small = st.n < 30, neg = st.mean < 0;
   const head = small ? `<div class="callout w"><b>Small sample: ${st.n} trades.</b> Fewer than 30 past cases, so these numbers are unreliable and can change a lot with a few more trades. Treat them as a rough hint only.</div>` : "";
-  const verdict = `<div class="callout ${neg ? "" : "g"}"><b>${neg ? `Negative expectancy: ${fR(st.mean)} per trade after costs.` : `Positive after costs: ${fR(st.mean)} per trade.`}</b> Over ${span}, this setup came up ${st.n} times on ${baseOf(f.sym)}. It hit the target first ${st.tgt}× and the stop first ${st.stop}×, and ${st.time}× it hit neither within ${f.N} candles. 95% range of the average: ${fR(st.mean - st.ci)} to ${fR(st.mean + st.ci)}${st.mean - st.ci < 0 && st.mean + st.ci > 0 ? ", which includes zero, so there is no proven edge" : ""}. Past results don't guarantee future ones.</div>`;
+  const verdict = `<div class="callout ${neg ? "" : "g"}"><b>${neg ? `Negative expectancy: ${fR(st.mean)} per trade after costs.` : `Positive after costs: ${fR(st.mean)} per trade.`}</b> Over ${span}, this setup came up ${st.n} times on ${esc(baseOf(f.sym))}. It hit the target first ${st.tgt}× and the stop first ${st.stop}×, and ${st.time}× it hit neither within ${f.N} candles. 95% range of the average: ${fR(st.mean - st.ci)} to ${fR(st.mean + st.ci)}${st.mean - st.ci < 0 && st.mean + st.ci > 0 ? ", which includes zero, so there is no proven edge" : ""}. Past results don't guarantee future ones.</div>`;
   const kv = `<div class="kv">
     <div><span>Sample size</span><b class="${small ? "warn-t" : ""}">${st.n}${small ? " ⚠" : ""}</b></div>
     <div><span>Target first / stop first / neither</span><b>${st.tgt} / ${st.stop} / ${st.time}</b></div>
@@ -207,7 +221,7 @@ function tmResultHTML() {
     <div class="kv"><div><span>Bad case (5th pct)</span><b class="${m.p5 < RK.acct ? "dn" : "up"}">${money(m.p5)}</b></div><div><span>Median</span><b class="${m.p50 < RK.acct ? "dn" : "up"}">${money(m.p50)}</b></div><div><span>Good case (95th pct)</span><b class="${m.p95 < RK.acct ? "dn" : "up"}">${money(m.p95)}</b></div><div><span>Chance of a −20% drawdown</span><b class="${m.dd20 > 10 ? "dn" : ""}">${m.dd20.toFixed(1)}%</b></div><div><span>Chance of ending down</span><b class="${m.loss > 50 ? "dn" : ""}">${m.loss.toFixed(0)}%</b></div></div>
     ${mcSVG(m, +RK.acct)}<div class="legend"><span><i style="background:var(--acc);opacity:.3"></i>5–95% range</span><span><i style="background:var(--acc);opacity:.55"></i>25–75%</span><span><i style="background:var(--acc);height:3px"></i>median</span><span>Start ${money(+RK.acct, 0)}, risking ${RK.riskPct}% of equity per trade</span></div></div>`;
   const rows = r.rp.trades.slice(-40).reverse().map(x => `<tr><td class="num">${dmh(x.t)}</td><td class="r num">${px(c, x.entry)}</td><td class="r num dn">${px(c, x.stop)}</td><td class="r num up">${px(c, x.tgt)}</td><td><span class="pill ${x.why === "target" ? "bull" : x.why === "stop" ? "bear" : ""}">${x.why === "time" ? "neither" : x.why}</span></td><td class="r num">${x.hold}</td><td class="r num ${cls(x.netR)}">${fR(x.netR)}</td><td>${x.trend === null ? "–" : x.trend ? '<span class="up">ON</span>' : '<span class="dn">OFF</span>'}</td></tr>`).join("");
-  return banner + `<div class="card" style="margin-top:14px" id="tm-res"><h3>${baseOf(f.sym)} · ${f.tf} · ${setup} <span class="r mut">${r.k.n} candles · ${span}</span></h3>${head}${verdict}${kv}${tsplit}</div>
+  return banner + `<div class="card" style="margin-top:14px" id="tm-res"><h3>${esc(baseOf(f.sym))} · ${f.tf} · ${setup} <span class="r mut">${r.k.n} candles · ${span}</span></h3>${head}${verdict}${kv}${tsplit}</div>
   ${riskBox ? `<div class="grid g2" style="margin-top:14px">${riskBox}<div class="card"><h3>How to read this</h3><p class="note" style="font-size:13px">Each past case uses the same detection code as the live dashboard, entered at the confirming candle's close, then walked forward candle by candle. If one candle touches both stop and target, the stop counts. Costs: ${RK.exec === "maker" ? `limit entry/TP (${FUTM ? RK.maker : RK.fee}% maker, 0% slip), market stop (${RK.fee}% + ${RK.slip}% slip)` : `${RK.fee}% fee + ${RK.slip}% slippage per side`}, converted to R. "Neither" trades exit at the close of candle ${f.N}. ${r.rp.open ? `${r.rp.open} recent case(s) are still open and left out. ` : ""}${r.rp.skipped ? `${r.rp.skipped} overlapping case(s) skipped (one trade at a time). ` : ""}</p></div></div>` : ""}
   <div class="grid g2" style="margin-top:14px"><div class="card"><h3>Every past path <span class="r mut">R vs candles after entry</span></h3>${fanSVG(r.rp.trades, rr, f.N)}<div class="legend"><span><i style="background:var(--bull)"></i>hit target</span><span><i style="background:var(--bear)"></i>hit stop</span><span><i style="background:var(--mut)"></i>neither</span><span><i style="background:var(--acc);height:3px"></i>median path</span><span>x: candles (${f.tf})</span></div></div>
   <div class="card"><h3>Final R after costs <span class="r mut">distribution</span></h3>${histSVG(r.rp.trades.map(x => x.netR))}<div class="note">Each bar is a 0.25R bucket. The fee drag moves wins below their target and losses beyond −1R.</div></div></div>

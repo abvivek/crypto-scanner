@@ -14,7 +14,7 @@ test("dmCalc respects maker vs taker execution on Target hit", () => {
 
 test("dmCatchUp settles funding only up to trade exit time (not past stop-out)", async () => {
   Object.assign(RK, { fee: 0.05, maker: 0.02, slip: 0.02, exec: "taker" });
-  const t0 = 1700000000000;
+  const t0 = Math.floor(1700000000000 / 60000) * 60000;
   DM.open = [{
     id: 1, sym: "BTCUSDT", side: "bull", entry: 100, stop: 99, stop0: 99, target: 105,
     qty: 10, notional: 1000, fut: true, lev: 5, margin: 200, liq: 80, mmr: 0.004,
@@ -42,7 +42,7 @@ test("dmCatchUp settles funding only up to trade exit time (not past stop-out)",
 });
 
 test("dmClose accounts for cross-margin liquidation across full account balance", () => {
-  const t0 = 1700000000000;
+  const t0 = Math.floor(1700000000000 / 60000) * 60000;
   DM.open = [{
     id: 2, sym: "ETHUSDT", side: "bull", entry: 100, stop: 85, stop0: 85, target: 120,
     qty: 10, notional: 1000, fut: true, lev: 5, margin: 200, liq: 90, mmr: 0.005,
@@ -60,7 +60,7 @@ test("DM.partial banks 50% at +2R, moves stop to BE, and computes full trade R a
   Object.assign(RK, { fee: 0, maker: 0, slip: 0, exec: "taker" });
   DM.partial = true;
   DM.be = false;
-  const t0 = 1700000000000;
+  const t0 = Math.floor(1700000000000 / 60000) * 60000;
   const t = {
     id: 3, sym: "SOLUSDT", side: "bull", entry: 100, stop: 99, stop0: 99, target: 104,
     qty: 10, qty0: 10, notional: 1000, fut: false, t0, chk: t0,

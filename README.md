@@ -11,11 +11,11 @@ A live order-block and market-structure dashboard for **Binance USDT-M perpetual
 | Tab | What it does |
 |---|---|
 | **Scanner** | Live order-block setups across the top 50 USDT perpetuals (`5m` / `15m` / `1h`), long and short, with a **✓ Tradeable** filter (`OK` + BTC trend + `>= 0.4%` stop). |
-| **Signals** | Fresh entries with entry, stop, target and R:R, exit warnings (pin-bar reversals), a tradeable-only alert gate, and optional browser-side Discord / Telegram webhooks. |
+| **Signals** | Fresh entries with entry, stop, target and R:R, exit warnings (pin-bar reversals), a tradeable-only alert gate, and optional browser-side Discord / Telegram webhooks (credentials stay in memory for the current page session). |
 | **📊 Coin report** | A full live report for any coin. It covers money flow (taker buy/sell, the trade tape, open interest, funding and the long/short ratio), liquidity (depth bands, walls, spread and estimated stop clusters), structure per timeframe, RSI, VWAP, the 50-day SMA and pivots. It ends with a bias score and verdict, nearest support and resistance, setups on 5m and 1h when price is near a zone, charts, and performance and correlation vs BTC. |
-| **🧪 Demo** | Paper-trade any signal or coin and watch it live. Supports custom starting balance, optional 50% partial take-profit at +2R (moves stop to BE), editable open stops, simulated liquidation and funding, Long/Short/source breakdown, equity curve and CSV export. Trades are saved in your browser and caught up from 1m candles when you reopen the page. |
+| **🧪 Demo** | Paper-trade any signal or coin and watch it live. Supports custom starting balance, optional 50% partial take-profit at +2R (moves stop to BE), editable open stops, simulated liquidation and funding, Long/Short/source breakdown, equity curve and CSV export. Trades are saved in your browser and caught up from closed 1m candles when you reopen the page. Execution rates are frozen at entry; funding uses the quantity held at each funding time. Unavailable funding is marked pending and retried. |
 | **⏱ Time Machine** | Replays a setup on past candles with optional entry filters (**Delta confirm**, **EMA 20/50 align**, **Min stop %**) and runs a Monte Carlo of possible outcomes. |
-| **Risk** | Position sizing for a small futures account. It covers leverage (5x default, 20x cap), isolated or cross margin, margin required, an estimated liquidation price, funding, and taker vs limit-maker fee modes. It blocks trades whose stop sits beyond liquidation or too close to it. |
+| **Risk** | Position sizing for a small futures account. It covers leverage (5x default, 20x cap), isolated or cross margin, margin required, an estimated liquidation price, funding, and taker vs limit-maker fee modes. It validates price direction, includes estimated entry and stop costs in sizing, and blocks trades whose stop sits beyond liquidation or too close to it. Missing exchange filters or BTC trend data are unverified, never Tradeable. |
 | **Liquidations** | A live liquidation feed from the Binance futures stream. |
 | **Backtest** | Historical results of the order-block rules after fees. |
 | **How it works** | An explanation of the method and the limits. |
@@ -53,6 +53,8 @@ Everything is fetched straight from your browser. Nothing is stored on a server.
 
 - **Liquidation prices are estimates.** Binance's exact maintenance-margin tiers need an API key, so the real liquidation can come sooner.
 - **Backtests:** on 1h and 5m, order-block entries lost money after fees, and 4h was roughly breakeven. Treat signals as ideas to check, not trades to copy. Use the Demo tab first.
+- **Webhook credentials:** re-enter Discord webhook URLs and Telegram tokens after a reload; previously saved webhook credentials are removed from localStorage.
+- **Demo fills are estimates.** Historical OHLC does not reveal exact intrabar order; ambiguous partial candles use their close only. Stops crossed by a gap use the first observed price. Existing open trades created before fee snapshots/partial timestamps became available cannot recover those historical values; their current fees are snapshotted on upgrade.
 - **Demo trades live in one browser.** Clearing site data or switching devices loses them. Export CSV to keep a copy.
 - **Mobile:** iOS Safari pauses background tabs, so demo trades update when you reopen the page.
 

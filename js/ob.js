@@ -169,7 +169,7 @@ export function evaluate(c, want, live, opts) {
     const ts = tradeState(c, lastSig, 4.6);
     if (lastSig.m === i) {
       res.state = `Confirmed ${label} reversal`; res.tone = bull ? "bull" : "bear"; res.confirmedNow = lastSig;
-      res.detail = `The last closed 5m candle confirmed a ${bull ? "long" : "short"} off the zone ${fmt(lastSig.bot)}–${fmt(lastSig.top)}, on the right side of VWAP and the day open.`;
+      res.detail = `The last closed candle confirmed a ${bull ? "long" : "short"} off the zone ${fmt(lastSig.bot)}–${fmt(lastSig.top)}, on the right side of VWAP and the day open.`;
       res.plan = mkPlan(lastSig.entry, lastSig.stop, "signal"); return res;
     }
     if (ts.open) {

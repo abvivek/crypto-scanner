@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { S, RK, TREND } from "../js/state.js";
+import { S, RK, TREND, XI, DAY, tzDay } from "../js/state.js";
 import { tradeCheck, formatWebhookText } from "../js/scanner.js";
 
 test("tradeCheck flags missing setup, tight stops, against-BTC-trend, and valid setups", () => {
-  Object.assign(RK, { acct: 1000, riskPct: 1, fee: 0.05, slip: 0.02, exec: "taker", tgt: 2, maxPos: 0, openNow: 0, maxOpen: 5, lev: 5, maxLev: 20, mmode: "isolated", dayLoss: 10, pnl: 0, pnlDay: "" });
-  const prevTrend = TREND.on;
-  TREND.on = true;
+  Object.assign(RK, { acct: 1000, riskPct: 1, fee: 0.05, slip: 0.02, exec: "taker", tgt: 2, maxPosPct: 25, openNow: 0, maxOpen: 5, lev: 5, maxLev: 20, mmode: "isolated", dailyLossPct: 10, todayPnl: 0, pnlDay: tzDay() });
+  const prevTrend = {...TREND};
+  TREND.on = true; TREND.day = Math.floor(Date.now()/DAY)*DAY-DAY;
+  for (const sym of ["AAAUSDT","BBBUSDT","CCCUSDT","DDDUSDT"]) XI.set(sym,{sym,step:.001,minQty:.001,maxQty:10000,minNotional:5});
 
   assert.equal(tradeCheck({ sym: "AAAUSDT", ev: null }), null);
   assert.equal(tradeCheck({ sym: "AAAUSDT", ev: { state: "Waiting", plan: { entry: 100, stop: 99, risk: 1 } } }), null);
@@ -32,7 +33,7 @@ test("tradeCheck flags missing setup, tight stops, against-BTC-trend, and valid 
   const rGood = tradeCheck(good);
   assert.equal(rGood.rc.verdict, "OK");
   assert.equal(rGood.ok, true);
-  TREND.on = prevTrend;
+  Object.assign(TREND,prevTrend);
 });
 
 test("formatWebhookText includes timeframe, base symbol, state, levels, and details", () => {
