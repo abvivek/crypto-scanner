@@ -7,12 +7,13 @@ import { renderTrend, renderRisk, renderRiskList } from "./risk.js";
 import { detail, getDetWS } from "./detail.js";
 import { evalCoin, recompute, render, renderBacktest, renderAbout, liqDirty, clearLiqDirty, switchScanTf, testWebhook } from "./scanner.js";
 import { renderTM, runTM, openTM, syncTMMode } from "./tm.js";
-import { renderReportTab, openCR, crGo, crStop, crSelectTimeframe, crDrawChart, crSetMainData, crRefresh, crOverlay, crFitChart, crUpdateMarkers } from "./report.js";
+import { renderReportTab, openCR, crGo, crStop, crSelectTimeframe, crDrawChart, crSetMainData, crRefresh, crOverlay, crFitChart, crZoomChart, crUpdateMarkers } from "./report.js";
 import { openDemo, dmStart, dmRenderSheet, dmSheetSym, dmFinish, dmCanEditStop, initializeDemoRates, dmRetryFunding, dmCatchUp, dmSync, dmTick, dmFunding, dmCSV, renderDemo, getDmSheet, setDmSheet, getDmStream, dmFitChart, dmChartLines } from "./demo.js";
 import { CH, toggleCH } from "./chart.js";
 
 export function setTab(t) {
   S.tab = t;
+  document.body.classList.toggle("report-active", t === "report");
   for (const b of document.querySelectorAll("nav.tabs button")) b.classList.toggle("on", b.dataset.tab === t);
   for (const v of ["scanner", "signals", "report", "demo", "tm", "risk", "liq", "bt", "about"]) $("#v-" + v).style.display = v === t ? "" : "none";
   if (t === "scanner") render.scanner();
@@ -89,8 +90,17 @@ function wire() {
     const crq = e.target.closest("[data-crq]");
     if (crq) { e.preventDefault(); $("#cr-sym").value = baseOf(crq.dataset.crq); crGo(); return; }
     if (e.target.id === "cr-go") { e.preventDefault(); crGo(); return; }
+    const zoom = e.target.closest("[data-crzoom]");
+    if (zoom) { crZoomChart(zoom.dataset.crzoom); return; }
     const crtf = e.target.closest("[data-crtf]");
-    if (crtf) { e.preventDefault(); if (crSelectTimeframe(crtf.dataset.crtf)) for (const x of document.querySelectorAll("[data-crtf]")) x.classList.toggle("on", x === crtf); return; }
+    if (crtf) {
+      e.preventDefault();
+      if (crSelectTimeframe(crtf.dataset.crtf)) for (const x of document.querySelectorAll("[data-crtf]")) {
+        x.classList.toggle("on", x === crtf);
+        x.setAttribute("aria-pressed", String(x === crtf));
+      }
+      return;
+    }
     const crtm = e.target.closest("[data-crtm]");
     if (crtm && CR.A) { e.stopPropagation(); e.preventDefault(); const s = CR.A.setups[+crtm.dataset.crtm]; if (!s) return; const f = TM.f; Object.assign(f, { sym: CR.sym, tf: s.tf, side: s.side, mode: "ob", N: TF_N[s.tf], trendF: "all", rr: +RK.tgt || 2, n: 5000, entry: +s.p.entry.toPrecision(8), stop: +s.p.stop.toPrecision(8), target: +s.t2.toPrecision(8) }); TM.from = s.p.src; crStop(); CR.loadedSym = null; setTab("tm"); window.scrollTo(0, 0); runTM(); return; }
 

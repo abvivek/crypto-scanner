@@ -114,7 +114,48 @@ ul.reasonsl{list-style:none;padding:0;margin:0;font-size:13px;display:grid;gap:4
 .gauge.sm{height:8px;margin:0}
 .setup{border:1px solid var(--line);border-radius:12px;padding:12px;background:var(--card2)}.setup.bull{border-left:4px solid var(--bull)}.setup.bear{border-left:4px solid var(--bear)}
 @media (max-width:1100px){.crg{grid-template-columns:1fr}}
-@media (max-width:760px){.crverdict{grid-template-columns:1fr}.crchart{height:clamp(260px,42svh,380px)}.crpick .search{max-width:none}}
+#cr-stage{display:flex;flex-direction:column;gap:8px;min-width:0}
+.cr-bar,.cr-actions{display:flex;align-items:center;gap:6px}
+.cr-bar h3{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0 auto 0 0;min-width:0}
+.cr-actions,#cr-tfseg{flex:none}
+.cr-actions button,#cr-tfseg button{min-width:44px;min-height:44px;touch-action:manipulation}
+.cr-actions [data-crzoom]{font-size:20px;line-height:1;color:var(--txt)}
+#cr-hud{position:static;max-width:none;border:0;background:var(--card2);gap:2px 14px;line-height:1.55}
+#cr-hud span span{white-space:nowrap}
+#cr-view{margin:0;border:0;width:100%;max-width:none;height:100vh;height:100dvh;max-height:none;color:var(--txt);background:var(--card);overscroll-behavior:contain;
+  padding:max(6px,env(safe-area-inset-top)) max(6px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom)) max(6px,env(safe-area-inset-left))}
+#cr-view::backdrop{background:var(--bg)}
+html:has(#cr-view[open]){overflow:hidden}
+#cr-view #cr-stage{height:100%;min-height:240px}
+#cr-view .crchart{flex:1;touch-action:none}
+@media (max-width:760px),(max-height:500px) and (orientation:landscape){
+  .report-active header.top{position:static}
+  #cr-body{display:flex;flex-direction:column}
+  .cr-chart-card{order:-1;margin-inline:-8px;padding:8px 5px}
+  .crchart{height:clamp(300px,55svh,500px)}
+  .crverdict{grid-template-columns:1fr 1fr}
+  .crverdict>:first-child{grid-column:1/-1}
+  .crverdict b{font-size:16px}
+  .crpick .search{max-width:none}
+  .cr-chart-card .legend{gap:5px 12px}
+  .cr-chart-card .chbtn{padding-inline:8px}
+  .cr-chart-card .chtools button{flex:auto;min-height:44px}
+}
+@media (max-width:600px){
+  .cr-bar{flex-wrap:wrap}
+  .cr-bar h3{flex:1}
+  #cr-tfseg{order:1;width:100%}
+  #cr-tfseg button{flex:1;padding-inline:4px;font-size:14px}
+  #cr-hud{font-size:12px}
+}
+@media (max-height:500px) and (orientation:landscape){
+  #cr-view #cr-stage{gap:4px}
+  #cr-view .cr-bar{flex-wrap:nowrap}
+  #cr-view .cr-bar h3{display:none}
+  #cr-view #cr-tfseg{flex:1;order:0;width:auto}
+  #cr-view #cr-tfseg button{flex:1;padding-inline:2px;min-width:0}
+  #cr-view #cr-hud{font-size:11px;padding-block:2px}
+}
 /* ---- Paper trades (DEMO) ---- */
 .pill.demo{background:var(--warn-s);color:var(--warn);font-weight:700;letter-spacing:.02em;white-space:nowrap}
 .callout.demo-c{border-color:var(--warn);background:var(--warn-s)}
