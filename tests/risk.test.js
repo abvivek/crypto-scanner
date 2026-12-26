@@ -8,6 +8,7 @@ test("floorStep rounds quantities down without floating-point drift", () => {
   assert.equal(floorStep(1.239, 0.01), 1.23);
   assert.equal(floorStep(0.3, 0.1), 0.3);
   assert.equal(floorStep(5.999, 1), 5);
+  assert.equal(floorStep(0.00000015, 1.25e-7), 1.25e-7);
 });
 
 test("execRates and riskCheckF distinguish taker vs maker fees", () => {
@@ -25,9 +26,10 @@ test("execRates and riskCheckF distinguish taker vs maker fees", () => {
   assert.equal(takerRC.verdict, "OK");
   assert.equal(makerRC.verdict, "OK");
   assert.equal(makerRC.isMaker, true);
-  assert.ok(Math.abs(makerRC.feesTgt - 10 * (100 * 0.0002 + 102 * 0.0002)) < 1e-9);
-  assert.ok(Math.abs(makerRC.feesStop - 10 * (100 * 0.0002 + 99 * 0.0007)) < 1e-9);
+  assert.ok(Math.abs(makerRC.feesTgt - makerRC.qty * (100 * 0.0002 + 102 * 0.0002)) < 1e-9);
+  assert.ok(Math.abs(makerRC.feesStop - makerRC.qty * (100 * 0.0002 + 99 * 0.0007)) < 1e-9);
   assert.ok(makerRC.rrNet > takerRC.rrNet);
+  assert.ok(makerRC.lossAtStop <= makerRC.riskUsd && takerRC.lossAtStop <= takerRC.riskUsd);
 });
 
 test("riskCheckF blocks when stop sits beyond estimated liquidation", () => {

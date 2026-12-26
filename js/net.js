@@ -5,15 +5,19 @@ import {
   XI, FUND, FINT, TREND, baseOf, hooks
 } from "./state.js";
 
+const restCooldown = new Map();
 export async function fetchJ(url, ms = 12000, tries = 1) {
+  const host=new URL(url).origin;
+  if (Date.now() < (restCooldown.get(host)||0)) { const e=new Error("REST rate limit cooldown"); e.status=429; throw e; }
   const ac = new AbortController(); const t = setTimeout(() => ac.abort(), ms);
   try {
     const r = await fetch(url, { signal: ac.signal });
-    if ((r.status === 429 || r.status === 418) && tries > 0) {
-      clearTimeout(t);
-      const ra = +(r.headers.get("Retry-After") || 0);
-      await new Promise(res => setTimeout(res, Math.min(5000, Math.max(1000, ra * 1000 || 1500))));
-      return fetchJ(url, ms, tries - 1);
+    if (r.status===429 || r.status===418) {
+      const retry=r.headers.get("Retry-After"), seconds=Number(retry);
+      const wait=retry && Number.isFinite(seconds) ? seconds*1000 : retry && Number.isFinite(Date.parse(retry)) ? Date.parse(retry)-Date.now() : r.status===418 ? 120000 : 5000;
+      const delay=Math.max(1000,wait);
+      restCooldown.set(host,Math.max(restCooldown.get(host)||0,Date.now()+delay));
+      if (tries>0 && r.status===429 && delay<=10000) { clearTimeout(t); await new Promise(res=>setTimeout(res,delay)); return fetchJ(url,ms,tries-1); }
     }
     if (!r.ok) { const e = new Error(`HTTP ${r.status}`); e.status = r.status; throw e; }
     return await r.json();
@@ -75,8 +79,8 @@ export class Stream {
     S.conn[this.name] = "wait"; hooks.renderStatus();
     const ws = this.ws;
     const to = setTimeout(() => { if (!opened) { try { ws.close(); } catch { } } }, 9000);
-    ws.onopen = () => { opened = true; clearTimeout(to); this.tries = 0; this.last = Date.now(); S.conn[this.name] = "ok"; hooks.renderStatus(); };
-    ws.onmessage = ev => { this.last = Date.now(); S.lastMsg = this.last; let m; try { m = JSON.parse(ev.data); } catch { return; } this.onMsg(m.data || m, m.stream); };
+    ws.onopen = () => { if (this.closed || ws !== this.ws) return; opened = true; clearTimeout(to); this.tries = 0; this.last = Date.now(); S.conn[this.name] = "ok"; hooks.renderStatus(); };
+    ws.onmessage = ev => { if (this.closed || ws !== this.ws) return; this.last = Date.now(); S.lastMsg = this.last; let m; try { m = JSON.parse(ev.data); } catch { return; } this.onMsg(m.data || m, m.stream); };
     ws.onerror = () => { };
     ws.onclose = () => {
       clearTimeout(to); if (this.closed || ws !== this.ws) return;
@@ -118,7 +122,7 @@ export const mkStream = (name, bases, pathFn, onMsg) => FUTM ? new DualStream(na
 
 export const resolveSym = v => {
   v = String(v || "").trim().toUpperCase().replace(/[\/ ]/g, "").replace(/USDT$/, "");
-  if (!v) return null;
+  if (!v || !/^[\p{L}\p{N}]{1,40}$/u.test(v)) return null;
   const cand = [v + "USDT", "1000" + v + "USDT", "1000000" + v + "USDT", "1M" + v + "USDT"];
   return !S.info.size ? cand[0] : cand.find(x => S.info.has(x)) || null;
 };
@@ -148,7 +152,7 @@ export async function loadUniverse() {
     const ex = await spot("/api/v3/exchangeInfo?permissions=SPOT");
     for (const s of ex.symbols) if (s.status === "TRADING" && s.quoteAsset === "USDT") {
       const pf = (s.filters || []).find(f => f.filterType === "PRICE_FILTER"); const tick = pf ? +pf.tickSize : 0.0001;
-      S.info.set(s.symbol, { tick, dec: Math.max(0, Math.round(-Math.log10(tick))) });
+      S.info.set(s.symbol, { tick, dec: Math.max(0, Math.round(-Math.log10(tick))) }); XI.set(s.symbol,parseFilters(s));
     }
     try { const fx = await fut("/fapi/v1/exchangeInfo"); for (const s of fx.symbols) if (s.contractType === "PERPETUAL" && s.status === "TRADING") S.fut.add(s.symbol); S.conn.futRest = "ok"; }
     catch (e) { S.conn.futRest = "bad"; console.warn("futures exchangeInfo unavailable", e.message); }
@@ -162,10 +166,11 @@ export async function loadUniverse() {
     if (b.length > 4 && /(UP|DOWN|BULL|BEAR)$/.test(b)) return false;
     return +t.lastPrice > 0 && +t.count > 0;
   }).sort((a, b) => b.quoteVolume - a.quoteVolume).slice(0, UNIVERSE_N);
-  const fresh = [];
+  const fresh = [], previous = new Set(S.uni);
   for (const t of rows) {
     let c = S.coins.get(t.symbol);
-    if (!c) { c = { sym: t.symbol, base: baseOf(t.symbol), sector: secOf(baseOf(t.symbol)), k5: [], live: null, oiChg: null, funding: null, ...S.info.get(t.symbol) }; S.coins.set(t.symbol, c); fresh.push(c); }
+    if (!c) { c = { sym: t.symbol, base: baseOf(t.symbol), sector: secOf(baseOf(t.symbol)), k5: [], live: null, oiChg: null, funding: null, ...S.info.get(t.symbol) }; S.coins.set(t.symbol, c); }
+    if (!previous.has(t.symbol)) fresh.push(c);
     c.last = +t.lastPrice; c.open24 = +t.openPrice; c.chg24 = +t.priceChangePercent; c.qv24 = +t.quoteVolume;
   }
   const next = rows.map(r => r.symbol); const changed = next.join() !== S.uni.join();
@@ -177,21 +182,58 @@ export async function loadCandles(c) {
   const today0 = Math.floor(Date.now() / DAY) * DAY;
   const [k5, d1] = await Promise.all([spot(`/api/v3/klines?symbol=${c.sym}&interval=5m&startTime=${today0 - 2 * DAY}&limit=1000`), spot(`/api/v3/klines?symbol=${c.sym}&interval=1d&limit=9`)]);
   const now = Date.now(); const ks = k5.map(parseK);
-  c.k5 = ks.filter(k => k[0] + 300000 <= now); c.live = ks.find(k => k[0] + 300000 > now) || null;
+  mergeSnapshot(c, "5m", ks, now);
   const d = d1.map(parseK);
   const past = d.filter(k => k[0] < today0).slice(-7).map(k => k[5]);
   c.avgQv = past.length ? past.reduce((a, b) => a + b, 0) / past.length : c.qv24;
   const prev = d.find(k => k[0] === today0 - DAY); c.piv = prev ? pivots(prev[2], prev[3], prev[4]) : null; c.pivDay = today0;
 }
 
+export function candleSeries(c, tf) {
+  return tf === "5m" ? { k: c.k5 ||= [], live: c.live || null } :
+    { k: (c.tfK ||= {})[tf] ||= [], live: (c.tfLive ||= {})[tf] || null };
+}
+export function setCandleSeries(c, tf, k, live) {
+  if (tf === "5m") { c.k5 = k; c.live = live; }
+  else { (c.tfK ||= {})[tf] = k; (c.tfLive ||= {})[tf] = live; }
+}
+export function contiguousTail(k, step) {
+  let start = k.length - 1;
+  while (start > 0 && k[start][0] - k[start - 1][0] === step) start--;
+  return k.slice(Math.max(0, start));
+}
+function mergeSnapshot(c, tf, rows, now) {
+  const step = TFMS[tf], { k, live } = candleSeries(c, tf), snapshot = new Map(rows.filter(x => x[0] + step <= now).map(x => [x[0], x]));
+  // Existing closed WebSocket events are authoritative over older REST snapshots.
+  for (const x of k) snapshot.set(x[0], x);
+  const merged = contiguousTail([...snapshot.values()].sort((a,b) => a[0]-b[0]), step).slice(-(tf === "5m" ? 900 : 300));
+  const candidates = [rows.find(x => x[0] + step > now), live].filter(x => x && (!merged.length || x[0] > merged.at(-1)[0]));
+  candidates.sort((a,b) => a[0]-b[0]);
+  setCandleSeries(c, tf, merged, candidates.at(-1) || null);
+}
+export async function fetchMissingCandles(sym, tf, from, until, request = spot) {
+  const step = TFMS[tf], out = [];
+  if (!step || from >= until) return out;
+  while (from < until) {
+    const limit = Math.min(1000, Math.ceil((until-from)/step));
+    const rows = (await request(`/api/v3/klines?symbol=${encodeURIComponent(sym)}&interval=${tf}&startTime=${from}&endTime=${until-1}&limit=${limit}`)).map(parseK);
+    for (const row of rows) {
+      if (row[0] !== from || row[0] >= until) throw new Error("Non-contiguous candle history");
+      out.push(row); from += step;
+    }
+    if (!rows.length) throw new Error("Missing candle history");
+  }
+  return out;
+}
+export const scannerStreams = () => ["!miniTicker@arr", ...S.uni.flatMap(sym =>
+  [...new Set(["5m", S.scanTf])].map(tf => sym.toLowerCase() + "@kline_" + tf))];
+
 export async function loadScanTF(c, tf) {
   if (!c || tf === "5m") return;
   const ms = TFMS[tf] || 900000;
   const ks = (await spot(`/api/v3/klines?symbol=${c.sym}&interval=${tf}&limit=300`)).map(parseK);
   const now = Date.now();
-  c.tfK ||= {}; c.tfLive ||= {};
-  c.tfK[tf] = ks.filter(k => k[0] + ms <= now);
-  c.tfLive[tf] = ks.find(k => k[0] + ms > now) || null;
+  mergeSnapshot(c, tf, ks, now);
 }
 
 export async function loadOI(c) {
@@ -256,5 +298,5 @@ export async function fetchHist(sym, tf, n) {
   HC.set(key, { at: Date.now(), k: out }); return out;
 }
 
-export const spotWS = mkStream("spot", SPOT_WS, () => S.uni.length ? "/stream?streams=!miniTicker@arr/" + S.uni.map(s => s.toLowerCase() + "@kline_5m").join("/") : null, (d, st) => hooks.onSpot(d, st));
+export const spotWS = mkStream("spot", SPOT_WS, () => S.uni.length ? "/stream?streams=" + scannerStreams().join("/") : null, (d, st) => hooks.onSpot(d, st));
 export const futWS = new Stream("fut", FUT_WS, () => "/stream?streams=!markPrice@arr@1s/!forceOrder@arr", (d, st) => hooks.onFut(d, st), FUTM ? 0 : 2);

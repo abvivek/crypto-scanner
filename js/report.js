@@ -87,15 +87,20 @@ async function crLoadTicker(sym, g) {
   try {
     const t = await spot(`/api/v3/ticker/24hr?symbol=${sym}`); if (g !== CR.gen) return;
     CR.t24 = { last: +t.lastPrice, chg: +t.priceChangePercent, qv: +t.quoteVolume, hi: +t.highPrice, lo: +t.lowPrice, n: +t.count };
-    if (!CR.allT || Date.now() - CR.rankAt > 300000) { CR.allT = await spot("/api/v3/ticker/24hr"); CR.rankAt = Date.now(); }
+    if (!CR.allT || Date.now() - CR.rankAt > 300000) { const all = await spot("/api/v3/ticker/24hr"); if (g !== CR.gen) return; CR.allT = all; CR.rankAt = Date.now(); }
     const us = CR.allT.filter(x => x.symbol.endsWith("USDT") && (!S.info.size || S.info.has(x.symbol)) && !STABLES.has(baseOf(x.symbol))).sort((a, b) => b.quoteVolume - a.quoteVolume);
     CR.rank = us.findIndex(x => x.symbol === sym) + 1; CR.nUsdt = us.length; const b = CR.allT.find(x => x.symbol === "BTCUSDT"); if (b) CR.btc.chg24 = +b.priceChangePercent;
   } catch { }
 }
 
+export function resetReportData() {
+  CR.k = {}; CR.depth = CR.book = CR.fut = CR.t24 = null; CR.tape = []; CR.livePx = null;
+  CR.A = null; CR.rank = null; CR.nUsdt = 0; CR.asOf = 0; CR.zonesTF = [];
+  CR.err = null; CR.loading = true; CR.last = {};
+}
 export async function crLoad(sym) {
   const g = ++CR.gen; crStopStreams(); CR.sym = sym; CR.loadedSym = sym; LS.set("crSym", sym);
-  CR.k = {}; CR.depth = CR.book = CR.fut = CR.t24 = null; CR.tape = []; CR.err = null; CR.loading = true; CR.last = {};
+  resetReportData();
   renderReport();
   try {
     const isB = sym === "BTCUSDT", btcFresh = !isB && CR.btc.k1h && CR.btc.k1d && (Date.now() - (CR.btc.at || 0) < 120000);
@@ -111,18 +116,31 @@ export async function crLoad(sym) {
     if (g !== CR.gen) return;
   } catch (e) { if (g === CR.gen) { CR.err = e.message || String(e); CR.loading = false; renderReport(); } return; }
   CR.loading = false; CR.asOf = Date.now(); renderReport(); crOpenStreams(g);
-  CR.timers.push(setInterval(() => { if (!document.hidden) crLoadDepth(sym, g); }, 20000));
-  CR.timers.push(setInterval(() => { if (!document.hidden) { crLoadFut(sym, g); crLoadTicker(sym, g); } }, 60000));
-  CR.timers.push(setInterval(async () => { if (document.hidden) return; for (const tf of ["15m", "1h", "4h", "1d"]) { try { const k = await kl(sym, tf, tf === "1d" ? 400 : 500); if (g === CR.gen) CR.k[tf] = k; } catch { } } if (g === CR.gen && CR.tf !== "5m") crDrawChart(true); }, 120000));
+  crStartPolling(sym,g);
+}
+
+function crStartPolling(sym,g) {
+  CR.timers.push(setInterval(() => { if (!document.hidden && g === CR.gen) crLoadDepth(sym, g); }, 20000));
+  CR.timers.push(setInterval(() => { if (!document.hidden && g === CR.gen) { crLoadFut(sym, g); crLoadTicker(sym, g); } }, 60000));
+  CR.timers.push(setInterval(async () => { if (document.hidden || g !== CR.gen) return; for (const tf of CR_TFS) { if (g !== CR.gen) return; try { const k = await kl(sym,tf,tf==="1d"?400:tf==="5m"?1000:500); if (g===CR.gen) { const merged=new Map(k.map(x=>[x[0],x])); for (const x of CR.k[tf]||[]) if (!merged.has(x[0]) || x[0]>=k.at(-1)?.[0]) merged.set(x[0],x); CR.k[tf]=[...merged.values()].sort((a,b)=>a[0]-b[0]).slice(-1500); } } catch { } } if (g===CR.gen) crSetMainData(); }, 120000));
   CR.timers.push(setInterval(() => { if (!document.hidden && g === CR.gen) crRefresh(); }, 2000));
 }
 
 export function crStopStreams() { if (CR.ws) { CR.ws.stop(); CR.ws = null; } for (const t of CR.timers) clearInterval(t); CR.timers = []; }
-export function crStop() { crStopStreams(); CR.gen++; for (const k of Object.keys(CR.charts)) { try { CR.charts[k].chart.remove(); } catch { } } CR.charts = {}; if (CR._ro) CR._ro.disconnect(); if (CR._ac) { CR._ac.abort(); CR._ac = null; } }
+export function crStop() { crStopStreams(); CR.gen++; for (const k of Object.keys(CR.charts)) { try { CR.charts[k].chart.remove(); } catch { } } CR.charts = {}; CR.loading = false; if (CR._ro) CR._ro.disconnect(); if (CR._ac) { CR._ac.abort(); CR._ac = null; } }
 function upsertK(arr, row) { if (!arr) return; const L = arr[arr.length - 1]; if (L && L[0] === row[0]) arr[arr.length - 1] = row; else if (!L || row[0] > L[0]) { arr.push(row); if (arr.length > 1500) arr.shift(); } }
 
+export function reportStreamNames(sym) {
+  const s=sym.toLowerCase();
+  return [`${s}@aggTrade`,`${s}@bookTicker`,...CR_TFS.map(tf=>`${s}@kline_${tf}`)];
+}
+export function crSelectTimeframe(tf) {
+  if (!CR_TFS.includes(tf)) return false;
+  CR.tf=tf; LS.set("crTf",tf); crDrawChart(false); return true;
+}
+
 function crOpenStreams(g) {
-  const s = CR.sym.toLowerCase(), streams = [`${s}@aggTrade`, `${s}@kline_5m`, `${s}@bookTicker`]; if (CR.tf !== "5m") streams.push(`${s}@kline_${CR.tf}`);
+  const streams=reportStreamNames(CR.sym);
   const bi = spotWS.bi % SPOT_WS.length, bases = SPOT_WS.slice(bi).concat(SPOT_WS.slice(0, bi));
   CR.ws = mkStream("report", bases, () => "/stream?streams=" + streams.join("/"), d => {
     if (g !== CR.gen) return; CR.asOf = Date.now();
@@ -411,9 +429,8 @@ export function openCR(sym) { if (S.sel) detail.close(); if (sym && sym !== CR.s
 export function crGo() { const v = ($("#cr-sym").value || "").trim().toUpperCase().replace(/[\/ ]/g, "").replace(/USDT$/, ""); if (!v) return; const sym = resolveSym(v); if (!sym) { toast(`${esc(v)} isn't a Binance ${FUTM ? "USDT-M perpetual" : "spot USDT pair"}.`); return; } crStop(); $("#v-report").innerHTML = ""; crLoad(sym); }
 export function renderReportTab() { if (!$("#cr-body") || !CR.k["5m"] || CR.charts.main === undefined || CR.loadedSym !== CR.sym) { crStop(); $("#v-report").innerHTML = ""; CR.loadedSym = CR.sym; crLoad(CR.sym); } }
 export function crReopen() {
-  const g = CR.gen, sym = CR.sym; crOpenStreams(g);
-  CR.timers.push(setInterval(() => { if (!document.hidden) crLoadDepth(sym, g); }, 20000));
-  CR.timers.push(setInterval(() => { if (!document.hidden) { crLoadFut(sym, g); crLoadTicker(sym, g); } }, 60000));
-  CR.timers.push(setInterval(() => { if (!document.hidden && g === CR.gen) crRefresh(); }, 2000));
-  if (CR.tf !== "5m" && CR.tf !== "1d") kl(sym, CR.tf, 500).then(k => { if (g === CR.gen) { CR.k[CR.tf] = k; crSetMainData(); crOverlay(); } }).catch(() => { });
+  // Timeframe changes no longer stop subscriptions or polling. If explicitly
+  // reopening a stopped report, restart the same complete polling schedule.
+  if (CR.ws) return;
+  const g = CR.gen; crOpenStreams(g); crStartPolling(CR.sym,g);
 }

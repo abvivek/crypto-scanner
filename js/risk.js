@@ -1,7 +1,7 @@
 import { DAY, setOBEnv } from "./ob.js";
 import {
   $, esc, S, RK, FUTM, FUND, FINT, XI, TREND,
-  baseOf, px, pct, hm, hms, dmh, money, tzLbl, hooks
+  baseOf, px, pct, hm, hms, dmh, money, tzLbl, hooks, rollRiskDay
 } from "./state.js";
 import { exInfo } from "./net.js";
 
@@ -34,15 +34,17 @@ export const safeLevFor = (side, entry, dist, mmr, buf) => {
 
 export function floorStep(q, step) {
   if (!step) return q;
-  const d = Math.max(0, Math.round(-Math.log10(step)));
+  const [mantissa, exponent = "0"] = String(step).toLowerCase().split("e");
+  const d = Math.max(0, Math.min(15, (mantissa.split(".")[1] || "").length - Number(exponent)));
   return +(Math.floor(q / step + 1e-9) * step).toFixed(d);
 }
 
 export const trendAt = t => { const x = TREND.hist.get(Math.floor(t / DAY) * DAY); return x ? x.on : null; };
-export const againstTrend = side => TREND.on === null ? false : (side === "bull" ? !TREND.on : TREND.on);
+export const trendKnown = () => typeof TREND.on === "boolean" && TREND.day === Math.floor(Date.now() / DAY) * DAY - DAY;
+export const againstTrend = side => !trendKnown() ? false : (side === "bull" ? !TREND.on : TREND.on);
 
 export function trendTag(side, small) {
-  if (TREND.on === null || !side) return "";
+  if (!trendKnown() || !side) return `<span class="pill warn">BTC trend unverified</span>`;
   return againstTrend(side)
     ? `<span class="pill warn" title="BTC daily close is ${TREND.on ? "above" : "below"} its 50-day average, so this ${side === "bull" ? "long" : "short"} goes against the BTC trend filter">${small ? "⚠ vs BTC" : "⚠ Against BTC trend"}</span>`
     : (small ? "" : `<span class="pill bull" title="With the BTC trend filter">✓ With BTC trend</span>`);
@@ -50,7 +52,7 @@ export function trendTag(side, small) {
 
 export function renderTrend() {
   const el = $("#btctrend"); if (!el) return;
-  if (TREND.on === null) { el.innerHTML = `<span class="mut">BTC trend</span> <b>–</b>`; return; }
+  if (!trendKnown()) { el.innerHTML = `<span class="mut">BTC trend</span> <b>–</b>`; return; }
   const gap = (TREND.close / TREND.sma - 1) * 100;
   el.className = "tick trend " + (TREND.on ? "on" : "off");
   el.title = `BTC daily close ${px(null, TREND.close)} vs 50-day SMA ${px(null, TREND.sma)} (${pct(gap)}), last daily close at ${dmh(TREND.day + DAY)} ${tzLbl()}. From the strategy research: hold BTC only while this is ON. Updates after 00:00 UTC.`;
@@ -58,18 +60,42 @@ export function renderTrend() {
 }
 hooks.renderTrend = renderTrend;
 
+function validLevels(side, entry, stop, target) {
+  return ["bull", "bear"].includes(side) && [entry, stop, target].every(x => Number.isFinite(x) && x > 0)
+    && (side === "bull" ? stop < entry && target > entry : stop > entry && target < entry);
+}
+function validRiskConfig(rt, futures) {
+  const positive = ["acct", "riskPct", "maxPosPct", "dailyLossPct"];
+  return positive.every(k => Number.isFinite(+RK[k]) && +RK[k] > 0)
+    && ["riskPct", "maxPosPct", "dailyLossPct"].every(k => +RK[k] <= 100)
+    && ["maxOpen", "openNow", "minRR", "maxFeeShare"].every(k => Number.isFinite(+RK[k]) && +RK[k] >= 0)
+    && Number.isFinite(+RK.todayPnl)
+    && [RK.fee, RK.slip, ...(futures ? [RK.maker] : [])].every(x => Number.isFinite(+x) && +x >= 0)
+    && [rt.inRate, rt.stopRate, rt.tgtRate].every(x => Number.isFinite(x) && x >= 0 && x < 1)
+    && (!futures || (Number.isFinite(+RK.liqBuf) && +RK.liqBuf > 0));
+}
+const verifiedFilters = info => !!info && Number.isFinite(info.step) && info.step > 0 &&
+  Number.isFinite(info.minQty) && info.minQty >= 0 && Number.isFinite(info.minNotional) && info.minNotional >= 0 &&
+  (info.maxQty === undefined || info.maxQty > 0) && (info.maxNotional === undefined || info.maxNotional > 0);
+function invalidRisk(out, reason) {
+  return Object.assign(out, { verdict: "Blocked", qty: 0, notional: 0, margin: 0,
+    stopPct: NaN, feeR: NaN, rrNet: NaN, liqBuf: NaN, reasons: [reason] });
+}
+
 export function riskCheck(side, entry, stop, target, info, sym, opt) {
   return FUTM ? riskCheckF(side, entry, stop, target, info, sym || (info && info.sym), opt) : riskCheckSpot(side, entry, stop, target, info, opt);
 }
 
 export function riskCheckF(side, entry, stop, target, info, sym, opt) {
+  rollRiskDay();
   const rt = execRates(opt && opt.exec), A = +RK.acct, riskUsd = A * RK.riskPct / 100, dist = Math.abs(entry - stop), L = levOf(opt), mmr = mmrOf(sym);
   const out = { fut: true, lev: L, mmr, riskUsd, dist, isMaker: rt.isMaker, reasons: [], notes: [], warns: [] };
-  if (!(dist > 0) || !(entry > 0)) { out.verdict = "Blocked"; out.reasons.push("Entry and stop are the same price."); return out; }
-  if ((side === "bull" && stop >= entry) || (side === "bear" && stop <= entry)) { out.verdict = "Blocked"; out.reasons.push(`The stop must be ${side === "bull" ? "below" : "above"} the entry for a ${side === "bull" ? "long" : "short"}.`); return out; }
-  let qty = riskUsd / dist, capped = false; const maxMargin = A * RK.maxPosPct / 100;
+  if (!validLevels(side, entry, stop, target)) return invalidRisk(out, "Invalid trade levels: enter positive prices with the stop and target on opposite, correct sides of entry.");
+  if (!validRiskConfig(rt, true)) return invalidRisk(out, "Invalid risk settings. Check account, percentages, fees and liquidation buffer.");
+  if (!verifiedFilters(info)) info = null;
+  let qty = riskUsd / (dist + entry * rt.inRate + stop * rt.stopRate), capped = false; const maxMargin = A * RK.maxPosPct / 100;
   if (qty * entry / L > maxMargin) { qty = maxMargin * L / entry; capped = true; }
-  let qtyR = info ? floorStep(qty, info.step) : qty; if (info && qtyR > info.maxQty) qtyR = floorStep(info.maxQty, info.step);
+  let qtyR = info ? floorStep(Math.min(qty, info.maxQty ?? Infinity, (info.maxNotional ?? Infinity) / entry), info.step) : qty;
   const notional = qtyR * entry, margin = notional / L, actRisk = qtyR * dist;
   const feesStop = qtyR * (entry * rt.inRate + stop * rt.stopRate), feesTgt = qtyR * (entry * rt.inRate + target * rt.tgtRate), reward = qtyR * Math.abs(target - entry);
   const liq = liqPrice(side, entry, L, mmr, qtyR, A), liqDist = liq > 0 ? Math.abs(entry - liq) : Infinity, liqBuf = liqDist / dist;
@@ -93,22 +119,26 @@ export function riskCheckF(side, entry, stop, target, info, sym, opt) {
   if (out.rrNet < RK.minRR) out.reasons.push(`Reward:risk after fees is 1:${out.rrNet.toFixed(2)}, below your minimum 1:${RK.minRR}.`);
   if (fund && fund.against && Math.abs(fund.rate) >= 0.0003) out.warns.push(`Funding is against this ${side === "bull" ? "long" : "short"}: ${(fund.rate * 100).toFixed(4)}% every ${hrs}h, about ${money(fund.pay8, 3)} per 8h at this size.`);
   else if (fund && fund.against && fund.pay8 > 0.1 * actRisk) out.warns.push(`Funding costs about ${money(fund.pay8, 3)} per 8h, more than 10% of your risk.`);
-  const small = info && (qtyR < info.minQty || notional < info.minNotional || qtyR <= 0);
+  const small = qtyR <= 0 || (info && (qtyR < info.minQty || notional < info.minNotional));
   if (capped) out.notes.push(`Margin capped at ${RK.maxPosPct}% of the account (${money(maxMargin)}) at ${L}x, so the position is ${money(notional)} and you'd risk ${money(actRisk)} instead of ${money(riskUsd)}.`);
   if (info) out.notes.push(`Binance futures filters: lot step ${info.step}, min qty ${info.minQty}, min order ${money(info.minNotional)}.`);
   else out.notes.push("Exchange filters not loaded yet; quantity is unrounded.");
-  out.verdict = out.reasons.length ? "Blocked" : small ? "Too small" : "OK";
-  if (small && !out.reasons.length) out.reasons.push(`Order of ${money(notional)} is below Binance's futures minimum ${money(info.minNotional)}; a wider stop, more leverage or a bigger risk % would be needed.`);
+  out.verdict = out.reasons.length ? "Blocked" : small ? "Too small" : !info ? "Unverified" : "OK";
+  if (out.verdict === "Unverified") out.reasons.push("Exchange quantity and order filters are unavailable.");
+  if (small && !out.reasons.length) out.reasons.push(`Order of ${money(notional)} is below Binance's futures minimum ${money(info?.minNotional)}; a wider stop, more leverage or a bigger risk % would be needed.`);
   return out;
 }
 
 export function riskCheckSpot(side, entry, stop, target, info, opt) {
+  rollRiskDay();
   const rt = execRates(opt && opt.exec), A = +RK.acct, riskUsd = A * RK.riskPct / 100, dist = Math.abs(entry - stop);
   const out = { riskUsd, dist, isMaker: rt.isMaker, reasons: [], notes: [] };
-  if (!(dist > 0) || !(entry > 0)) { out.verdict = "Blocked"; out.reasons.push("Entry and stop are the same price."); return out; }
-  let qty = riskUsd / dist, capped = false; const maxNot = A * RK.maxPosPct / 100;
+  if (!validLevels(side, entry, stop, target)) return invalidRisk(out, "Invalid trade levels: enter positive prices with the stop and target on opposite, correct sides of entry.");
+  if (!validRiskConfig(rt, false)) return invalidRisk(out, "Invalid risk settings. Check account, percentages and fees.");
+  if (!verifiedFilters(info)) info = null;
+  let qty = riskUsd / (dist + entry * rt.inRate + stop * rt.stopRate), capped = false; const maxNot = A * RK.maxPosPct / 100;
   if (qty * entry > maxNot) { qty = maxNot / entry; capped = true; }
-  const qtyR = info ? floorStep(qty, info.step) : qty;
+  const qtyR = info ? floorStep(Math.min(qty, info.maxQty ?? Infinity, (info.maxNotional ?? Infinity) / entry), info.step) : qty;
   const notional = qtyR * entry, actRisk = qtyR * dist;
   const feesStop = qtyR * (entry * rt.inRate + stop * rt.stopRate), feesTgt = qtyR * (entry * rt.inRate + target * rt.tgtRate), reward = qtyR * Math.abs(target - entry);
   Object.assign(out, {
@@ -124,16 +154,17 @@ export function riskCheckSpot(side, entry, stop, target, info, opt) {
   else if (lossToday + out.lossAtStop > dl) out.reasons.push(`A stop-out (${money(-out.lossAtStop)}) would break today's ${RK.dailyLossPct}% loss limit (${money(dl - lossToday)} left).`);
   if (out.feeShare > RK.maxFeeShare) out.reasons.push(`Fees and slippage eat ${out.feeShare.toFixed(0)}% of the target profit (limit ${RK.maxFeeShare}%).`);
   if (out.rrNet < RK.minRR) out.reasons.push(`Reward:risk after fees is 1:${out.rrNet.toFixed(2)}, below your minimum 1:${RK.minRR}.`);
-  const small = info && (qtyR < info.minQty || notional < info.minNotional || qtyR <= 0);
+  const small = qtyR <= 0 || (info && (qtyR < info.minQty || notional < info.minNotional));
   if (capped) out.notes.push(`Position capped at ${RK.maxPosPct}% of the account (${money(maxNot)}), so you'd risk ${money(actRisk)} instead of ${money(riskUsd)}.`);
   if (info) out.notes.push(`Binance filters: lot step ${info.step}, min qty ${info.minQty}, min order ${money(info.minNotional)}.`);
   else out.notes.push("Exchange filters not loaded yet; quantity is unrounded.");
-  out.verdict = out.reasons.length ? "Blocked" : small ? "Too small" : "OK";
-  if (small && !out.reasons.length) out.reasons.push(`Order of ${money(notional)} is below Binance's minimum ${money(info.minNotional)}${capped ? "" : `; a wider stop or a bigger risk % would be needed`}.`);
+  out.verdict = out.reasons.length ? "Blocked" : small ? "Too small" : !info ? "Unverified" : "OK";
+  if (out.verdict === "Unverified") out.reasons.push("Exchange quantity and order filters are unavailable.");
+  if (small && !out.reasons.length) out.reasons.push(`Order of ${money(notional)} is below Binance's minimum ${money(info?.minNotional)}${capped ? "" : `; a wider stop or a bigger risk % would be needed`}.`);
   return out;
 }
 
-export const verdictTone = v => v === "OK" ? "bull" : v === "Too small" ? "warn" : "bear";
+export const verdictTone = v => v === "OK" ? "bull" : v === "Too small" || v === "Unverified" ? "warn" : "bear";
 export function fundTxt(f, short) {
   if (!f) return "–"; const r = `${f.rate >= 0 ? "+" : ""}${(f.rate * 100).toFixed(4)}%`;
   return `${r}/${f.hrs}h · ${f.pay8 >= 0 ? "pay" : "get"} ${money(Math.abs(f.pay8), 3)}/8h${short ? "" : ` · next ${f.next ? hm(f.next) + " " + tzLbl() : "–"}`}`;
@@ -141,7 +172,7 @@ export function fundTxt(f, short) {
 
 export function riskHTMLF(c, side, p, target, rc, compact) {
   const q = rc.qty !== undefined ? `${+rc.qty.toPrecision(8)} ${c ? c.base : ""}` : "–", buf = +RK.liqBuf || 1.5;
-  return `<div class="verdict ${verdictTone(rc.verdict)}"><b>${rc.verdict === "OK" ? "✓ OK" : rc.verdict === "Too small" ? "▽ Too small" : "⛔ Blocked"}</b><span>${rc.verdict === "OK" ? `Fits your rules as a ${rc.lev}x ${side === "bull" ? "long" : "short"}.` : esc(rc.reasons[0] || "")}</span></div>
+  return `<div class="verdict ${verdictTone(rc.verdict)}"><b>${rc.verdict === "OK" ? "✓ OK" : rc.verdict === "Too small" ? "▽ Too small" : rc.verdict === "Unverified" ? "⚠ Unverified" : "⛔ Blocked"}</b><span>${rc.verdict === "OK" ? `Fits your rules as a ${rc.lev}x ${side === "bull" ? "long" : "short"}.` : esc(rc.reasons[0] || "")}</span></div>
   <div class="plan">
     <span>Side · leverage</span><b><span class="pill ${side}">${side === "bull" ? "Long" : "Short"}</span> ${rc.lev}x ${RK.mmode}</b>
     <span>Risk budget (${RK.riskPct}% of ${money(+RK.acct, 0)})</span><b class="num">${money(rc.riskUsd)}</b>
@@ -165,7 +196,7 @@ export function riskHTMLF(c, side, p, target, rc, compact) {
 export function riskHTML(c, side, p, target, rc, compact) {
   if (rc && rc.fut) return riskHTMLF(c, side, p, target, rc, compact);
   const q = rc.qty !== undefined ? `${+rc.qty.toPrecision(8)} ${c ? c.base : ""}` : "–";
-  return `<div class="verdict ${verdictTone(rc.verdict)}"><b>${rc.verdict === "OK" ? "✓ OK" : rc.verdict === "Too small" ? "▽ Too small" : "⛔ Blocked"}</b><span>${rc.verdict === "OK" ? "Fits your rules." : esc(rc.reasons[0] || "")}</span></div>
+  return `<div class="verdict ${verdictTone(rc.verdict)}"><b>${rc.verdict === "OK" ? "✓ OK" : rc.verdict === "Too small" ? "▽ Too small" : rc.verdict === "Unverified" ? "⚠ Unverified" : "⛔ Blocked"}</b><span>${rc.verdict === "OK" ? "Fits your rules." : esc(rc.reasons[0] || "")}</span></div>
   <div class="plan">
     <span>Risk budget (${RK.riskPct}% of ${money(+RK.acct, 0)})</span><b class="num">${money(rc.riskUsd)}</b>
     <span>Entry → stop</span><b class="num">${px(c, p.entry)} → <span class="dn">${px(c, p.stop)}</span> <span class="mut">(${rc.stopPct ? rc.stopPct.toFixed(2) : "–"}%)</span></b>
@@ -196,7 +227,7 @@ function riskFormF() {
   <label>Target used<select id="rk-tgt" data-rk="tgt"><option value="2" ${RK.tgt == 2 ? "selected" : ""}>2R</option><option value="3" ${RK.tgt == 3 ? "selected" : ""}>3R</option><option value="4.6" ${RK.tgt == 4.6 ? "selected" : ""}>4.6R (reel)</option></select></label>
   ${n("openNow", "Trades open right now", RK.openNow, 1, "You enter this; the page can't see your account")}${n("todayPnl", "Today's realised P/L ($)", RK.todayPnl, 0.01, "Negative for a loss. Resets each day (" + tzLbl() + ")")}</div>
   <div class="kv"><div><span>Risk per trade</span><b>${money(RK.acct * RK.riskPct / 100)}</b></div><div><span>Leverage</span><b>${L}x ${RK.mmode}</b></div><div><span>Max margin</span><b>${money(mm)}</b></div><div><span>Max notional at ${L}x</span><b>${money(mm * L)}</b></div><div><span>Daily loss limit</span><b>${money(RK.acct * RK.dailyLossPct / 100)}</b></div><div><span>Left today</span><b class="${RK.acct * RK.dailyLossPct / 100 + Math.min(0, RK.todayPnl) <= 0 ? "dn" : ""}">${money(Math.max(0, RK.acct * RK.dailyLossPct / 100 + Math.min(0, RK.todayPnl)))}</b></div><div><span>BTC trend filter</span><b class="${TREND.on ? "up" : TREND.on === false ? "dn" : ""}">${TREND.on === null ? "–" : TREND.on ? "ON" : "OFF"}</b></div></div>
-  <p class="note">Longs and shorts are both checked the same way. Size = risk budget ÷ (entry − stop), so a stop-out loses about ${money(RK.acct * RK.riskPct / 100)} whatever the leverage. Leverage only changes the margin you lock up and how close liquidation is. Size is capped so margin ≤ ${RK.maxPosPct}% of the account, rounded down to the futures lot step and checked against the minimum order. <b>Liquidation is an estimate</b> (first-tier maintenance margin: BTC 0.4%, ETH 0.5%, large caps 1%, others 2%); the real price can be closer. A trade is blocked if the stop is beyond liquidation or liquidation is less than ${RK.liqBuf}× the stop distance away. The page never sees your Binance account.</p></div>`;
+  <p class="note">Longs and shorts are both checked the same way. Size = risk budget ÷ (stop distance + estimated entry/exit costs per unit), so a planned stop-out including estimated fees loses up to ${money(RK.acct * RK.riskPct / 100)} whatever the leverage. Leverage only changes the margin you lock up and how close liquidation is. Size is capped so margin ≤ ${RK.maxPosPct}% of the account, rounded down to the futures lot step and checked against the minimum order. <b>Liquidation is an estimate</b> (first-tier maintenance margin: BTC 0.4%, ETH 0.5%, large caps 1%, others 2%); the real price can be closer. A trade is blocked if the stop is beyond liquidation or liquidation is less than ${RK.liqBuf}× the stop distance away. The page never sees your Binance account.</p></div>`;
 }
 
 function riskFormSpot() {
@@ -209,11 +240,11 @@ function riskFormSpot() {
   <label>Target used<select id="rk-tgt" data-rk="tgt"><option value="2" ${RK.tgt == 2 ? "selected" : ""}>2R</option><option value="3" ${RK.tgt == 3 ? "selected" : ""}>3R</option><option value="4.6" ${RK.tgt == 4.6 ? "selected" : ""}>4.6R (reel)</option></select></label>
   ${n("openNow", "Trades open right now", RK.openNow, 1, "You enter this; the page can't see your account")}${n("todayPnl", "Today's realised P/L ($)", RK.todayPnl, 0.01, "Negative for a loss. Resets each day (" + tzLbl() + ")")}</div>
   <div class="kv"><div><span>Risk per trade</span><b>${money(RK.acct * RK.riskPct / 100)}</b></div><div><span>Max position</span><b>${money(RK.acct * RK.maxPosPct / 100)}</b></div><div><span>Daily loss limit</span><b>${money(RK.acct * RK.dailyLossPct / 100)}</b></div><div><span>Left today</span><b class="${RK.acct * RK.dailyLossPct / 100 + Math.min(0, RK.todayPnl) <= 0 ? "dn" : ""}">${money(Math.max(0, RK.acct * RK.dailyLossPct / 100 + Math.min(0, RK.todayPnl)))}</b></div><div><span>BTC trend filter</span><b class="${TREND.on ? "up" : TREND.on === false ? "dn" : ""}">${TREND.on === null ? "–" : TREND.on ? "ON" : "OFF"}</b></div></div>
-  <p class="note">The page never sees your Binance account, so open trades and today's P/L are what you type here. Position size = risk budget ÷ (entry − stop), capped at the max position, rounded down to Binance's lot step, and checked against the minimum order size.</p></div>`;
+  <p class="note">The page never sees your Binance account, so open trades and today's P/L are what you type here. Position size = risk budget ÷ (stop distance + estimated entry/exit costs per unit), capped at the max position, rounded down to Binance's lot step, and checked against the minimum order size.</p></div>`;
 }
 
 export function renderRisk() {
-  const el = $("#v-risk"); if (!el) return;
+  rollRiskDay(); const el = $("#v-risk"); if (!el) return;
   el.innerHTML = (FUTM ? riskFormF() : riskFormSpot()) + `<div class="card" style="margin-top:14px" id="rk-list"></div>`;
   renderRiskList();
 }

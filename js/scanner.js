@@ -1,39 +1,48 @@
 import { OB } from "./ob.js";
 import {
   $, esc, S, LS, RK, XI, DAY, TOP, UNIVERSE_N, SECTOR_ORDER, FUTM,
-  SPOT_REST, FUT_REST, SPOT_WS, FUND,
+  SPOT_REST, FUT_REST, SPOT_WS, FUND, TFMS,
   tzNow, hms, dmh, tzLbl, pct, cls, usd, px, baseOf, cssv, toast, beep, demoBtn, hooks
 } from "./state.js";
-import { spotWS, pool, loadScanTF } from "./net.js";
-import { riskCheck, againstTrend, trendTag } from "./risk.js";
+import { spotWS, pool, loadScanTF, loadCandles, candleSeries, setCandleSeries, fetchMissingCandles, contiguousTail } from "./net.js";
+import { riskCheck, againstTrend, trendTag, trendKnown } from "./risk.js";
 import { detail } from "./detail.js";
 
 function scanSeries(c) {
-  if (S.scanTf === "5m") return { k: c.k5, live: c.live };
-  return { k: (c.tfK && c.tfK[S.scanTf]) || [], live: (c.tfLive && c.tfLive[S.scanTf]) || null };
+  return candleSeries(c, S.scanTf);
 }
 
 export function tradeCheck(c) {
   const ev = c && c.ev; if (!ev || !ev.plan || ev.state === "Waiting") return null;
   const p = ev.plan, side = ev.want, tg = side === "bull" ? p.entry + RK.tgt * p.risk : p.entry - RK.tgt * p.risk;
   const rc = riskCheck(side, p.entry, p.stop, tg, XI.get(c.sym), c.sym);
+  const unverified = !trendKnown() || rc.verdict === "Unverified" || c.gaps?.has(S.scanTf) || c.gaps?.has("5m") ||
+    (S.ready && (!seriesCurrent(c, S.scanTf) || !seriesCurrent(c, "5m")));
+  if (unverified && rc.verdict === "OK") {
+    rc.verdict = "Unverified"; rc.reasons.push("BTC trend or current candle data is unavailable.");
+  }
   const ok = rc.verdict === "OK" && !againstTrend(side) && rc.stopPct >= 0.4;
   return { ok, rc };
 }
 
+let scanChange = 0;
 export async function switchScanTf(tf) {
-  S.scanTf = tf; LS.set("scanTf", tf);
+  if (!["5m", "15m", "1h"].includes(tf)) return;
+  const generation = ++scanChange; S.scanTf = tf; LS.set("scanTf", tf);
+  for (const c of S.coins.values()) c.ev = null;
   if (tf !== "5m" && S.uni.length) {
-    const syms = S.uni.map(s => S.coins.get(s)).filter(c => c && !(c.tfK && c.tfK[tf]));
-    if (syms.length) {
-      toast(`Loading ${tf} candles for ${syms.length} coins…`);
-      await pool(syms, 6, c => loadScanTF(c, tf));
-    }
+    const syms = S.uni.map(s => S.coins.get(s)).filter(Boolean);
+    toast(`Loading ${tf} candles for ${syms.length} coins…`);
+    await pool(syms, 6, c => loadScanTF(c, tf));
   }
-  liveEvalAt = 0;
-  recompute();
-  render.scanner();
+  if (generation !== scanChange) return;
+  if (S.ready) spotWS.restart();
+  liveEvalAt = 0; recompute(); render.scanner();
 }
+const seriesCurrent = (c, tf, now = Date.now()) => {
+  const {k} = candleSeries(c, tf), step = TFMS[tf];
+  return step && k.length >= 60 && k.at(-1)[0] + step * 2 + 10000 >= now;
+};
 
 /* ---------------- computation ---------------- */
 export function todayCandles(c) {
@@ -56,7 +65,7 @@ export function metrics(c) {
 
 export function evalCoin(c, closedNow) {
   const { k, live } = scanSeries(c);
-  if (k.length < 60) return;
+  if (k.length < 60 || c.gaps?.has(S.scanTf)) { c.ev = null; return; }
   const want = (c.score ?? 0) >= 0 ? "bull" : "bear";
   const prev = c.ev; c.ev = OB.evaluate(k, want, live);
   if (!closedNow || !S.ready) return;
@@ -77,7 +86,7 @@ export function evalCoin(c, closedNow) {
 
 let liveEvalAt = 0;
 export function recompute() {
-  const rows = []; for (const s of S.uni) { const c = S.coins.get(s); if (c && c.k5.length >= 60 && metrics(c)) rows.push(c); }
+  const rows = []; for (const s of S.uni) { const c = S.coins.get(s); if (c && !c.gaps?.has("5m") && seriesCurrent(c,"5m") && metrics(c)) rows.push(c); }
   OB.score(rows);
   rows.sort((a, b) => b.score - a.score);
   rows.forEach((c, i) => { c.rank = i + 1; c.rankBear = rows.length - i; c.bias = c.score >= 0 ? "bull" : "bear"; });
@@ -87,13 +96,76 @@ export function recompute() {
   const sec = {}; for (const c of rows) { const s = sec[c.sector] ||= { n: 0, delta: 0, qv: 0, score: 0, intra: 0 }; s.n++; s.delta += c.deltaToday; s.qv += c.qv24; s.score += c.score; s.intra += c.intra; }
   S.sectors = SECTOR_ORDER.filter(k => sec[k]).map(k => ({ name: k, ...sec[k], score: sec[k].score / sec[k].n, intra: sec[k].intra / sec[k].n }));
   S.netDelta = rows.reduce((a, c) => a + c.deltaToday, 0); S.netDelta1h = rows.reduce((a, c) => a + c.delta1h, 0);
-  if (Date.now() - liveEvalAt > 15000) { liveEvalAt = Date.now(); for (const c of rows) { const { k, live } = scanSeries(c); if (k.length >= 60) { const prev = c.ev; c.ev = OB.evaluate(k, c.bias, live) || prev; } } }
+  if (Date.now() - liveEvalAt > 15000) { liveEvalAt = Date.now(); for (const c of rows) { const { k, live } = scanSeries(c); if (k.length >= 60 && !c.gaps?.has(S.scanTf) && seriesCurrent(c,S.scanTf)) c.ev = OB.evaluate(k, c.bias, live); else c.ev = null; } }
   S.lastUpd = Date.now();
 }
 
 export let liqDirty = false;
 export function clearLiqDirty() { liqDirty = false; }
 
+// Only one repair per symbol/timeframe; retain the latest closed/live messages while repairing.
+const repairing = new Map();
+const repairAfter = new Map();
+const gapQueue = [];
+let activeRepairs = 0;
+function limitedRepair(fn) {
+  return new Promise((resolve,reject) => {
+    gapQueue.push(async () => { try { resolve(await fn()); } catch (e) { reject(e); } finally { activeRepairs--; drainRepairs(); } });
+    drainRepairs();
+  });
+}
+function drainRepairs() { while (activeRepairs < 4 && gapQueue.length) { activeRepairs++; gapQueue.shift()(); } }
+export async function ingestScannerKline(c, tf, row, closed, io = {}) {
+  const step = TFMS[tf]; if (!step) return;
+  const id = `${c.sym}|${tf}`, pending = repairing.get(id);
+  if (pending) {
+    if (closed) pending.closed.set(row[0], row);
+    else if (!pending.live || row[0] >= pending.live[0]) pending.live = row;
+    return pending.done;
+  }
+  const { k, live } = candleSeries(c,tf), last = k.at(-1)?.[0];
+  if (last !== undefined && row[0] <= last) return;
+  if (last === undefined || row[0] > last + step) {
+    c.gaps ||= new Set(); c.gaps.add(tf); if (tf === S.scanTf || tf === "5m") c.ev = null;
+    if (Date.now() < (repairAfter.get(id) || 0)) return;
+    const p = { closed: new Map(closed ? [[row[0],row]] : []), live: closed ? null : row };
+    repairing.set(id,p);
+    p.done = limitedRepair(async () => {
+      try {
+        if (last === undefined || row[0]-last > (tf === "5m" ? 900 : 300)*step) await (tf === "5m" ? (io.load5 || loadCandles)(c) : (io.loadTF || loadScanTF)(c,tf));
+        let series = candleSeries(c,tf);
+        if (!series.k.length || row[0]-series.k.at(-1)[0] > (tf === "5m" ? 900 : 300)*step) throw new Error("No recent candle history");
+        const rows = new Map(series.k.map(x => [x[0],x]));
+        // Recheck buffered events after each REST request. No gap is appended to the series.
+        for (;;) {
+          const latest = Math.max(...rows.keys()), end = Math.max(latest, ...p.closed.keys(), p.live?.[0] ?? latest);
+          if (end <= latest) break;
+          let from = latest + step;
+          if (from < end) {
+            const missing = await (io.fetchMissing || fetchMissingCandles)(c.sym,tf,from,end);
+            for (const x of missing) { if (x[0] !== from) throw new Error("Non-contiguous candle history"); rows.set(x[0],p.closed.get(x[0]) || x); from += step; }
+            if (from !== end) throw new Error("Incomplete candle repair");
+          }
+          if (p.closed.has(end)) rows.set(end,p.closed.get(end));
+          else if (Math.max(...p.closed.keys(),p.live?.[0] ?? end) === end) break;
+        }
+        const next = contiguousTail([...rows.values()].sort((a,b)=>a[0]-b[0]),step).slice(-(tf === "5m" ? 900 : 300));
+        const latest = next.at(-1)[0], nextLive = [series.live,p.live].filter(x=>x && x[0]===latest+step).at(-1) || null;
+        setCandleSeries(c,tf,next,nextLive); c.gaps.delete(tf); repairAfter.delete(id);
+        // Emit only a recent closed signal, not a burst of obsolete alerts after a long outage.
+        if (tf === S.scanTf && latest > (last ?? -Infinity) && Date.now() - (latest+step) <= step) { recompute(); evalCoin(c,true); }
+        if (S.sel === c.sym && S.tf === tf) detail.load();
+      } catch (e) { repairAfter.set(id,Date.now()+5000); console.warn("Scanner candle repair", id, e.message); }
+      finally { repairing.delete(id); }
+    });
+    return p.done;
+  }
+  if (c.gaps?.has(tf)) c.gaps.delete(tf);
+  if (closed) { k.push(row); if (k.length > (tf === "5m" ? 900 : 300)) k.shift(); setCandleSeries(c,tf,k,live && live[0]>row[0] ? live : null); }
+  else if (!live || row[0] >= live[0]) setCandleSeries(c,tf,k,row);
+  if (closed && tf === S.scanTf) { recompute(); evalCoin(c,true); }
+  if (S.sel === c.sym && S.tf === tf && tf === "5m") detail.onKline(row,closed);
+}
 export function onSpot(d) {
   if (Array.isArray(d)) {
     for (const t of d) {
@@ -103,20 +175,11 @@ export function onSpot(d) {
     }
     return;
   }
-  if (d.e === "kline") {
-    const c = S.coins.get(d.s); if (!c) return; const k = d.k;
-    const row = [k.t, +k.o, +k.h, +k.l, +k.c, +k.q, +k.Q]; c.last = +k.c;
-    if (k.x) {
-      const lastT = c.k5.length ? c.k5[c.k5.length - 1][0] : 0;
-      if (k.t > lastT) { c.k5.push(row); if (c.k5.length > 900) c.k5.splice(0, c.k5.length - 900); }
-      c.live = null;
-      if (S.scanTf === "5m") evalCoin(c, true);
-    } else c.live = row;
-    if (S.scanTf !== "5m" && c.tfLive && c.tfLive[S.scanTf]) {
-      const lv = c.tfLive[S.scanTf];
-      if (k.t >= lv[0]) { lv[2] = Math.max(lv[2], +k.h); lv[3] = Math.min(lv[3], +k.l); lv[4] = +k.c; }
-    }
-    if (S.sel === c.sym && S.tf === "5m") detail.onKline(row, k.x);
+  if (d?.e === "kline") {
+    const c = S.coins.get(d.s); if (!c) return; const k = d.k, tf = k.i || "5m";
+    if (tf !== "5m" && tf !== S.scanTf) return;
+    if (k.t >= (candleSeries(c,tf).k.at(-1)?.[0] ?? 0)) c.last = +k.c;
+    return ingestScannerKline(c,tf,[k.t,+k.o,+k.h,+k.l,+k.c,+k.q,+k.Q],!!k.x);
   }
 }
 
@@ -143,14 +206,21 @@ export function formatWebhookText(sym, state, detailTxt, price, plan) {
   return `[OB Scanner · ${mode} · ${S.scanTf}] ${baseOf(sym)} — ${state}\nPrice: ${px(null, price)}${pTxt}\n${detailTxt}`;
 }
 
+export function validDiscordWebhook(url) {
+  try {
+    const u=new URL(url);
+    return u.protocol==="https:" && ["discord.com","discordapp.com","canary.discord.com","ptb.discord.com"].includes(u.hostname)
+      && !u.username && !u.password && !u.port && /^\/api(?:\/v\d+)?\/webhooks\/\d+\/[A-Za-z0-9_-]+$/.test(u.pathname);
+  } catch { return false; }
+}
 export async function sendWebhook(text) {
   const wh = S.webhook || {};
   const tasks = [];
-  if (wh.url && /^https?:\/\//i.test(wh.url.trim())) {
-    tasks.push(fetch(wh.url.trim(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: text }) }));
+  if (wh.url && validDiscordWebhook(wh.url.trim())) {
+    tasks.push(fetch(wh.url.trim(), { method: "POST", redirect: "error", referrerPolicy: "no-referrer", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: text }) }));
   }
-  if (wh.tgToken && wh.tgChat) {
-    tasks.push(fetch(`https://api.telegram.org/bot${encodeURIComponent(wh.tgToken.trim())}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: wh.tgChat.trim(), text }) }));
+  if (wh.tgToken && /^\d+:[A-Za-z0-9_-]+$/.test(wh.tgToken.trim()) && /^(-?\d+|@[A-Za-z0-9_]+)$/.test((wh.tgChat || "").trim())) {
+    tasks.push(fetch(`https://api.telegram.org/bot${encodeURIComponent(wh.tgToken.trim())}/sendMessage`, { method: "POST", redirect: "error", referrerPolicy: "no-referrer", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chat_id: wh.tgChat.trim(), text }) }));
   }
   if (!tasks.length) return { sent: 0 };
   const res = await Promise.allSettled(tasks);
@@ -161,14 +231,14 @@ export async function sendWebhook(text) {
 export async function testWebhook() {
   const text = formatWebhookText("BTCUSDT", "Test alert", "Webhook connection test from Order Block Scanner.", S.tBTCUSDT?.last || 0, null);
   const r = await sendWebhook(text);
-  if (!r.sent) toast("Enter a Discord webhook URL or Telegram bot token + chat ID first.");
+  if (!r.sent) toast("Enter a valid HTTPS Discord webhook URL or Telegram bot token + chat ID first.");
   else if (r.ok === r.sent) toast("Webhook test sent!");
   else toast("Webhook failed (check URL/token or CORS). Discord & Telegram bot APIs allow browser POSTs.");
 }
 
 export function addLog(c, state, detailTxt, level, plan) {
   if (level === "info" && !S.logInfo) return;
-  const e = { t: Date.now(), sym: c.sym, state, detail: detailTxt, level, px: c.last, plan: plan ? { entry: plan.entry, stop: plan.stop, t2: plan.t2, t46: plan.t46 } : null };
+  const e = { t: Date.now(), sym: c.sym, tf: S.scanTf, side: c.ev?.want, state, detail: detailTxt, level, px: c.last, plan: plan ? { entry: plan.entry, stop: plan.stop, t2: plan.t2, t46: plan.t46 } : null };
   S.log.unshift(e); if (S.log.length > 200) S.log.length = 200; LS.set("log", S.log);
   render.badge();
   if (level === "alert") {
@@ -176,7 +246,7 @@ export function addLog(c, state, detailTxt, level, plan) {
     if (S.notify && typeof Notification !== "undefined" && Notification.permission === "granted") { try { new Notification(`${c.base}: ${state}`, { body: detailTxt, tag: c.sym }); } catch { } }
     if (S.sound) beep();
     sendWebhook(formatWebhookText(c.sym, state, detailTxt, c.last, plan)).catch(() => { });
-    const el = document.querySelector(`.coin[data-s="${c.sym}"]`); if (el) el.classList.add("flash");
+    const el = typeof document !== "undefined" ? document.querySelector(`.coin[data-s="${c.sym}"]`) : null; if (el) el.classList.add("flash");
   }
   if (S.tab === "signals") render.signals();
 }
@@ -275,7 +345,7 @@ export const render = {
           <span>Taker flow 1h</span><b class="num ${cls(c.delta1h)}">${usd(c.delta1h)}</b>
         </div>
         ${spark(closes)}
-        <div class="f">${ev ? `<span class="pill ${stTone(ev)}">${shortState(ev.state)}</span>` : ""}${(() => { const tc = tradeCheck(c); return tc ? `<span class="pill ${tc.ok ? "bull" : tc.rc.verdict === "OK" ? "warn" : "bear"}" title="${esc(tc.rc.reasons[0] || (tc.ok ? "Passes Risk rules, with BTC trend, stop ≥ 0.4%" : "Against BTC trend or tight stop < 0.4%"))}">${tc.ok ? "✓ OK" : tc.rc.verdict === "OK" ? "⚠ filter" : "⛔ " + tc.rc.verdict}</span>` : ""; })()}${ev && ev.state !== "Waiting" ? trendTag(ev.want, true) : ""}<button class="tmbtn" data-tm="${c.sym}" data-side="${ev ? ev.want : c.bias}" data-tf="${S.scanTf}" title="Time Machine: replay this setup on ${c.base}'s past candles">⏱ Replay</button><button class="tmbtn" style="margin-left:0" data-cr="${c.sym}" title="Full live report for ${c.base}">📊 Report</button>${demoBtn(c.sym, ev ? ev.want : c.bias, ev && ev.state !== "Waiting" ? ev.plan : null, "scanner card")}</div>`;
+        <div class="f">${ev ? `<span class="pill ${stTone(ev)}">${shortState(ev.state)}</span>` : ""}${(() => { const tc = tradeCheck(c); return tc ? `<span class="pill ${tc.ok ? "bull" : ["OK","Unverified"].includes(tc.rc.verdict) ? "warn" : "bear"}" title="${esc(tc.rc.reasons[0] || (tc.ok ? "Passes Risk rules, with BTC trend, stop ≥ 0.4%" : "Against BTC trend or tight stop < 0.4%"))}">${tc.ok ? "✓ OK" : tc.rc.verdict === "OK" ? "⚠ filter" : tc.rc.verdict === "Unverified" ? "⚠ Unverified" : "⛔ " + tc.rc.verdict}</span>` : ""; })()}${ev && ev.state !== "Waiting" ? trendTag(ev.want, true) : ""}<button class="tmbtn" data-tm="${c.sym}" data-side="${ev ? ev.want : c.bias}" data-tf="${S.scanTf}" title="Time Machine: replay this setup on ${c.base}'s past candles">⏱ Replay</button><button class="tmbtn" style="margin-left:0" data-cr="${c.sym}" title="Full live report for ${c.base}">📊 Report</button>${demoBtn(c.sym, ev ? ev.want : c.bias, ev && ev.state !== "Waiting" ? ev.plan : null, "scanner card")}</div>`;
     };
     const orderKey = rows.map(c => c.sym).join(",");
     if (box._key !== orderKey) {
@@ -297,15 +367,15 @@ export const render = {
     const L = S.log, wh = S.webhook || {};
     $("#v-signals").innerHTML = `<div class="card"><h3>Signals log <span class="r" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><label class="mut"><input type="checkbox" id="alerttradeable" ${S.alertTradeable ? "checked" : ""}> alert only on ✓ Tradeable setups</label><label class="mut"><input type="checkbox" id="loginfo" ${S.logInfo ? "checked" : ""}> also log coins outside the top lists</label><button class="iconbtn" id="clearlog">Clear</button></span></h3>
     <p class="note">Logged in this browser while the page is open and saved in localStorage. <b>Alert</b> rows come from top-${TOP} coins: either a confirmed reversal off a fresh ${S.scanTf} order block on the right side of VWAP, or a pin-bar exit warning on an open setup. Alert rows trigger a notification, sound, and optional webhook if configured. <b>Zone</b> rows mean a top coin's price entered a zone. <b>Info</b> rows are the same signals on other coins.</p>
-    <details class="manual" style="margin-bottom:12px" ${(wh.url || wh.tgToken) ? "open" : ""}><summary>Phone / Webhook alerts (Discord or Telegram, saved in this browser)</summary>
+    <details class="manual" style="margin-bottom:12px" ${(wh.url || wh.tgToken) ? "open" : ""}><summary>Phone / Webhook alerts (Discord or Telegram, session only; re-enter after reload)</summary>
       <div class="form">
-        <label style="grid-column:span 2">Discord Webhook URL<input id="wh-url" type="url" placeholder="https://discord.com/api/webhooks/..." value="${esc(wh.url || "")}"></label>
-        <label>Telegram Bot Token<input id="wh-tgtok" type="password" placeholder="123456:ABC..." value="${esc(wh.tgToken || "")}"></label>
+        <label style="grid-column:span 2">Discord Webhook URL<input id="wh-url" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/..." value="${esc(wh.url || "")}"></label>
+        <label>Telegram Bot Token<input id="wh-tgtok" type="password" autocomplete="off" placeholder="123456:ABC..." value="${esc(wh.tgToken || "")}"></label>
         <label>Telegram Chat ID<input id="wh-tgchat" placeholder="-100123456789" value="${esc(wh.tgChat || "")}"></label>
         <div style="align-self:end"><button class="btn sm" id="wh-test">Send test alert</button></div>
       </div>
     </details>
-    ${L.length ? `<div class="tw"><table><thead><tr><th>Time (${tzLbl()})</th><th>Coin</th><th>Type</th><th>State</th><th class="r">Price</th><th class="r">Entry</th><th class="r">Stop</th><th class="r">1:2</th><th class="r">1:4.6</th><th>Detail</th><th></th></tr></thead><tbody>${L.map(e => { const c = S.coins.get(e.sym); const p = e.plan; return `<tr class="click" data-open="${e.sym}"><td class="num">${dmh(e.t)}</td><td><b>${baseOf(e.sym)}</b></td><td><span class="pill ${e.level === "alert" ? "acc" : e.level === "zone" ? "warn" : ""}">${e.level}</span></td><td>${esc(e.state)}</td><td class="r num">${px(c, e.px)}</td><td class="r num">${p ? px(c, p.entry) : "–"}</td><td class="r num">${p ? px(c, p.stop) : "–"}</td><td class="r num">${p ? px(c, p.t2) : "–"}</td><td class="r num">${p ? px(c, p.t46) : "–"}</td><td style="white-space:normal;min-width:260px" class="mut">${esc(e.detail)}</td><td><button class="tmbtn" data-tm="${e.sym}" data-side="${/bullish|long/i.test(e.state + " " + e.detail) ? "bull" : "bear"}" title="Time Machine: replay this setup">⏱</button>${demoBtn(e.sym, /bullish|long/i.test(e.state + " " + e.detail) ? "bull" : "bear", p, "signal " + dmh(e.t), "sm")}</td></tr>`; }).join("")}</tbody></table></div>` : `<div class="empty">No signals yet. They appear here when a ${S.scanTf} candle closes with a setup.</div>`}</div>`;
+    ${L.length ? `<div class="tw"><table><thead><tr><th>Time (${tzLbl()})</th><th>Coin</th><th>Type</th><th>State</th><th class="r">Price</th><th class="r">Entry</th><th class="r">Stop</th><th class="r">1:2</th><th class="r">1:4.6</th><th>Detail</th><th></th></tr></thead><tbody>${L.map(e => { const c = S.coins.get(e.sym); const p = e.plan; return `<tr class="click" data-open="${e.sym}"><td class="num">${dmh(e.t)}</td><td><b>${baseOf(e.sym)}</b></td><td><span class="pill ${e.level === "alert" ? "acc" : e.level === "zone" ? "warn" : ""}">${e.level}</span></td><td>${esc(e.state)}</td><td class="r num">${px(c, e.px)}</td><td class="r num">${p ? px(c, p.entry) : "–"}</td><td class="r num">${p ? px(c, p.stop) : "–"}</td><td class="r num">${p ? px(c, p.t2) : "–"}</td><td class="r num">${p ? px(c, p.t46) : "–"}</td><td style="white-space:normal;min-width:260px" class="mut">${esc(e.detail)}</td><td><button class="tmbtn" data-tm="${e.sym}" data-tf="${esc(e.tf || "5m")}" data-side="${e.side || (/bullish|long/i.test(e.state + " " + e.detail) ? "bull" : "bear")}" title="Time Machine: replay this setup">⏱</button>${demoBtn(e.sym, e.side || (/bullish|long/i.test(e.state + " " + e.detail) ? "bull" : "bear"), p, "signal " + dmh(e.t), "sm")}</td></tr>`; }).join("")}</tbody></table></div>` : `<div class="empty">No signals yet. They appear here when a ${S.scanTf} candle closes with a setup.</div>`}</div>`;
   },
   liq() {
     const t = Date.now() - 3600000; let L = 0, Sh = 0; for (const x of S.liq) if (x.t > t) { if (x.side === "Long") L += x.usd; else Sh += x.usd; }
@@ -355,7 +425,7 @@ export function renderAbout() {
   <li>Everything runs in your browser on Binance's free public market data. No account, API key, server or AI is involved.</li>
   <li>${FUTM ? "Futures prices: REST via " + FUT_REST[0] + "; WebSocket" : "Spot: REST via " + SPOT_REST[0] + "; WebSocket"} <code>${esc(spotWS.url.split("/stream")[0] || SPOT_WS[0])}</code> carries <code>!miniTicker@arr</code> plus 5m candles for all ${UNIVERSE_N} coins. The open coin also gets depth20 and its chart candles${FUTM ? " (book streams use <code>fstream…/public</code>)" : ""}.</li>
   <li>Futures: <code>!markPrice@arr@1s</code> (funding) and <code>!forceOrder@arr</code> (liquidations) over WebSocket. Open interest is polled every 5 minutes; long/short and taker ratios for the open coin every 2 minutes.</li>
-  ${FUTM ? `<li><b>Leverage and liquidation:</b> the Risk check sizes each trade so the stop loses 1% of your account, then shows margin, an <i>estimated</i> isolated liquidation price and funding. Binance's real maintenance-margin brackets need a signed API call, so the MMR is a conservative estimate (BTC 0.4%, ETH 0.5%, large caps 1%, others 2%). Your real liquidation can be closer, especially with bigger size or cross margin. Leverage makes losses arrive faster; a gap through your stop can cost more than planned.</li><li>Fees: taker 0.05% plus 0.02% slippage per side by default (maker 0.02% if you switch Order type to Limit entry & TP). Funding is paid between longs and shorts every 8h on most coins (some every 4h or 1h).</li><li>Where Binance futures is blocked (for example the US or UK), switch to Spot mode.</li>` : "<li>Where Binance is blocked (for example the US), spot falls back to data-api.binance.vision, but the futures data (OI, funding, liquidations) will be missing.</li>"}
+  ${FUTM ? `<li><b>Leverage and liquidation:</b> the Risk check sizes each trade so the planned stop loss including estimated execution costs stays within the configured risk budget, then shows margin, an <i>estimated</i> isolated liquidation price and funding. Binance's real maintenance-margin brackets need a signed API call, so the MMR is a conservative estimate (BTC 0.4%, ETH 0.5%, large caps 1%, others 2%). Your real liquidation can be closer, especially with bigger size or cross margin. Leverage makes losses arrive faster; a gap through your stop can cost more than planned.</li><li>Fees: taker 0.05% plus 0.02% slippage per side by default (maker 0.02% if you switch Order type to Limit entry & TP). Funding is paid between longs and shorts every 8h on most coins (some every 4h or 1h).</li><li>Where Binance futures is blocked (for example the US or UK), switch to Spot mode.</li>` : "<li>Where Binance is blocked (for example the US), spot falls back to data-api.binance.vision, but the futures data (OI, funding, liquidations) will be missing.</li>"}
   <li>Browser alerts only work while this tab is open.</li>
   <li><b>Educational, not advice.</b> The 30-day backtest of these rules lost money after fees.</li></ul>
   <h3 style="margin-top:16px">Settings</h3><button class="iconbtn" id="resetall">Reset watchlist, log and settings</button></div></div>`;
